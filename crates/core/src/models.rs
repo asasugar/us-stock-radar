@@ -114,12 +114,12 @@ pub enum DecisionAction {
 }
 
 impl DecisionAction {
-    pub fn label_zh(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            DecisionAction::Buy => "🟢 可分批建仓 (BUY)",
-            DecisionAction::WaitPullback => "🟡 等待回踩 / 观望 (WAIT_PULLBACK)",
-            DecisionAction::SellReduce => "🔴 减仓 / 止损警戒 (SELL_REDUCE)",
-            DecisionAction::Avoid => "⛔ 暂回避 / 禁止追高 (AVOID)",
+            DecisionAction::Buy => "🟢 BUY (Scale In)",
+            DecisionAction::WaitPullback => "🟡 WAIT_PULLBACK",
+            DecisionAction::SellReduce => "🔴 SELL_REDUCE",
+            DecisionAction::Avoid => "⛔ AVOID",
         }
     }
 }

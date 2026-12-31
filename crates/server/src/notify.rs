@@ -83,7 +83,7 @@ impl Notifier {
             .with_timezone(&New_York)
             .format("%Y-%m-%d %H:%M:%S %Z");
         let msg = format!(
-            "[US Radar] 推送通道测试成功 ✅\n美东时间: {now_et}\n后续触发买卖点位、止损警戒或盘前/盘后扫描时将自动推送到此频道。"
+            "[US Radar] Notification test succeeded ✅\nMarket Time: {now_et}\nEntry/stop/target triggers and scheduled US scans will be delivered here."
         );
         self.send_text(&msg).await
     }
@@ -96,14 +96,14 @@ fn format_alert_message(card: &DecisionCard) -> String {
             card.symbol, card.quote.price, card.quote.change_pct
         ),
         format!(
-            "结论: {} | 置信度 {}/100 | 技术分 {}/100",
-            card.action.label_zh(),
+            "Action: {} | Confidence {}/100 | Tech {}/100",
+            card.action.label(),
             card.confidence,
             card.technical.technical_score
         ),
-        format!("一句话: {}", card.one_liner),
+        format!("Summary: {}", card.one_liner),
         format!(
-            "入场: ${:.2}~${:.2} | 止损: ${:.2} (-{:.1}%) | 目标: ${:.2} (+{:.1}%) | R:R {:.2}:1",
+            "Entry: ${:.2}~${:.2} | Stop: ${:.2} (-{:.1}%) | Target: ${:.2} (+{:.1}%) | R:R {:.2}:1",
             card.trade_plan.entry_low,
             card.trade_plan.entry_high,
             card.trade_plan.stop_loss,
@@ -112,14 +112,14 @@ fn format_alert_message(card: &DecisionCard) -> String {
             card.trade_plan.reward_pct,
             card.trade_plan.risk_reward
         ),
-        format!("大盘: {}", card.regime.summary),
+        format!("Regime: {}", card.regime.summary),
     ];
 
     if !card.events.flags.is_empty() {
-        lines.push(format!("护栏: {}", card.events.flags.join(" | ")));
+        lines.push(format!("Guardrails: {}", card.events.flags.join(" | ")));
     }
     if card.overridden_by_guardrail {
-        lines.push(format!("风控覆写: {}", card.override_reasons.join("; ")));
+        lines.push(format!("Risk Override: {}", card.override_reasons.join("; ")));
     }
     lines.push(format!("Digest: {} | {}", card.run_digest, card.market_time_et));
     lines.join("\n")

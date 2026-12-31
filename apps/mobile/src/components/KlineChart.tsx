@@ -1,17 +1,20 @@
 import { useEffect, useRef } from 'react';
 import { CandlestickSeries, createChart, ColorType, LineStyle } from 'lightweight-charts';
+import { COPY, type Lang } from '../i18n';
 import type { OhlcvBar } from '../types';
 
 interface Props {
   bars: OhlcvBar[];
+  lang: Lang;
   entryLow?: number;
   entryHigh?: number;
   stopLoss?: number;
   takeProfit?: number;
 }
 
-export function KlineChart({ bars, entryLow, entryHigh, stopLoss, takeProfit }: Props) {
+export function KlineChart({ bars, lang, entryLow, entryHigh, stopLoss, takeProfit }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const labels = COPY[lang].chartLines;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -56,7 +59,7 @@ export function KlineChart({ bars, entryLow, entryHigh, stopLoss, takeProfit }: 
         color: '#3b82f6',
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
-        title: '入场下沿',
+        title: labels.entryLow,
       });
     }
     if (entryHigh) {
@@ -65,7 +68,7 @@ export function KlineChart({ bars, entryLow, entryHigh, stopLoss, takeProfit }: 
         color: '#60a5fa',
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
-        title: '入场上沿',
+        title: labels.entryHigh,
       });
     }
     if (stopLoss) {
@@ -74,7 +77,7 @@ export function KlineChart({ bars, entryLow, entryHigh, stopLoss, takeProfit }: 
         color: '#ef4444',
         lineWidth: 2,
         lineStyle: LineStyle.Solid,
-        title: '止损位',
+        title: labels.stopLoss,
       });
     }
     if (takeProfit) {
@@ -83,7 +86,7 @@ export function KlineChart({ bars, entryLow, entryHigh, stopLoss, takeProfit }: 
         color: '#10b981',
         lineWidth: 2,
         lineStyle: LineStyle.Solid,
-        title: '目标位',
+        title: labels.target,
       });
     }
 
@@ -99,7 +102,7 @@ export function KlineChart({ bars, entryLow, entryHigh, stopLoss, takeProfit }: 
       window.removeEventListener('resize', onResize);
       chart.remove();
     };
-  }, [bars, entryLow, entryHigh, stopLoss, takeProfit]);
+  }, [bars, labels, entryLow, entryHigh, stopLoss, takeProfit]);
 
   return <div ref={containerRef} style={{ width: '100%', borderRadius: 12, overflow: 'hidden' }} />;
 }

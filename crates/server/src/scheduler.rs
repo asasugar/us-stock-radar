@@ -107,7 +107,7 @@ pub fn spawn_intraday_price_watcher(runtime: Arc<RwLock<RuntimeBundle>>, store: 
                     Some((
                         "PRICE_STOP",
                         format!(
-                            "🚨 [止损触发] {} 现价 ${:.2} ({:+.2}%) 已跌破预设止损位 ${:.2}\n请立即核查仓位风控（上次结论: {}）",
+                            "🚨 [STOP HIT] {} spot ${:.2} ({:+.2}%) breached stop-loss ${:.2}\nReview position risk immediately (last action: {})",
                             item.symbol, price, quote.change_pct, stop_loss, last_action
                         ),
                     ))
@@ -115,7 +115,7 @@ pub fn spawn_intraday_price_watcher(runtime: Arc<RwLock<RuntimeBundle>>, store: 
                     Some((
                         "PRICE_TARGET",
                         format!(
-                            "🎯 [目标达成] {} 现价 ${:.2} ({:+.2}%) 已突破目标位 ${:.2}\n可考虑分批止盈或上移保护止损",
+                            "🎯 [TARGET HIT] {} spot ${:.2} ({:+.2}%) reached target ${:.2}\nConsider trimming or trailing stop higher",
                             item.symbol, price, quote.change_pct, take_profit
                         ),
                     ))
@@ -126,7 +126,7 @@ pub fn spawn_intraday_price_watcher(runtime: Arc<RwLock<RuntimeBundle>>, store: 
                     Some((
                         "PRICE_ENTRY",
                         format!(
-                            "🟢 [进入入场带] {} 现价 ${:.2} ({:+.2}%) 已回踩至计划入场带 ${:.2}~${:.2}\n止损位 ${:.2} | 目标位 ${:.2}（建议打开 Radar 复核最新卡片）",
+                            "🟢 [ENTRY ZONE] {} spot ${:.2} ({:+.2}%) pulled into ${:.2}~${:.2}\nStop ${:.2} | Target ${:.2} (open Radar to confirm latest card)",
                             item.symbol,
                             price,
                             quote.change_pct,

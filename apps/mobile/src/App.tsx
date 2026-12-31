@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { KlineChart } from './components/KlineChart';
 import { SettingsPanel } from './components/SettingsPanel';
+import { COPY, getInitialLang, type Lang } from './i18n';
 import type {
   ConfigStatus,
   DecisionAction,
@@ -13,13 +14,6 @@ import type {
 
 type TabKey = 'radar' | 'watchlist' | 'history' | 'settings';
 
-const ACTION_LABELS: Record<DecisionAction, string> = {
-  BUY: '🟢 可分批建仓',
-  WAIT_PULLBACK: '🟡 等待回踩',
-  SELL_REDUCE: '🔴 减仓/止损',
-  AVOID: '⛔ 暂回避',
-};
-
 const ACTION_COLORS: Record<DecisionAction, string> = {
   BUY: '#10b981',
   WAIT_PULLBACK: '#f59e0b',
@@ -28,6 +22,9 @@ const ACTION_COLORS: Record<DecisionAction, string> = {
 };
 
 export function App() {
+  const [lang, setLang] = useState<Lang>(getInitialLang);
+  const t = COPY[lang];
+
   const [tab, setTab] = useState<TabKey>('radar');
   const [serverUrl, setServerUrl] = useState(() => localStorage.getItem('radar_server_url') || '');
   const [token, setToken] = useState(() => localStorage.getItem('radar_token') || '');
@@ -48,6 +45,12 @@ export function App() {
   const [status, setStatus] = useState<ConfigStatus | null>(null);
 
   const base = serverUrl.trim().replace(/\/$/, '');
+
+  const toggleLang = () => {
+    const next: Lang = lang === 'en' ? 'zh' : 'en';
+    setLang(next);
+    localStorage.setItem('radar_lang', next);
+  };
 
   const authHeaders = useCallback((): Record<string, string> => {
     const h: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -125,7 +128,7 @@ export function App() {
       if (!res.ok) throw new Error(await res.text());
       setNewSym('');
       setNewNote('');
-      showToast(`已添加自选股 ${clean}`);
+      showToast(t.watchlist.addedToast(clean));
       refreshData();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -139,7 +142,7 @@ export function App() {
         headers: authHeaders(),
       });
       if (!res.ok) throw new Error(await res.text());
-      showToast(`已移除 ${sym}`);
+      showToast(t.watchlist.removedToast(sym));
       refreshData();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -150,7 +153,7 @@ export function App() {
     try {
       const res = await fetch(`${base}/api/scan`, { method: 'POST', headers: authHeaders() });
       if (!res.ok) throw new Error(await res.text());
-      showToast('已触发后台自选股全盘扫描，命中信号将自动推送');
+      showToast(t.watchlist.scanToast);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -161,7 +164,7 @@ export function App() {
       const res = await fetch(`${base}/api/notify/test`, { method: 'POST', headers: authHeaders() });
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
-      showToast(data.sent ? '测试推送已发送 ✅' : '推送未发送，请检查 Token/Webhook');
+      showToast(data.sent ? t.watchlist.testOk : t.watchlist.testFail);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -176,7 +179,7 @@ export function App() {
       if (!res.ok) throw new Error(await res.text());
       const summary: OutcomeSummary = await res.json();
       setOutcome(summary);
-      showToast(`胜率回填完成：共评估 ${summary.evaluated_count} 条 BUY 信号`);
+      showToast(t.history.evalToast(summary.evaluated_count));
       refreshData();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -190,7 +193,7 @@ export function App() {
     setToken(cleanToken);
     localStorage.setItem('radar_server_url', cleanUrl);
     localStorage.setItem('radar_token', cleanToken);
-    showToast('连接配置已更新');
+    showToast(t.settings.connUpdated);
   }
 
   const quickSymbols = watchlist.length > 0 ? watchlist.map((w) => w.symbol) : ['NVDA', 'AAPL', 'MSFT', 'TSLA', 'QQQ'];
@@ -202,23 +205,40 @@ export function App() {
           <h1 style={{ fontSize: 18, margin: 0 }}>US Stock Radar</h1>
           {status && (
             <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>
-              {status.market_time_et} · 盘中轮询 {status.intraday_poll_minutes > 0 ? `${status.intraday_poll_minutes}m` : '关'}
+              {status.market_time_et} · {t.subtitlePoll(status.intraday_poll_minutes)}
             </div>
           )}
         </div>
-        {status && (
-          <div style={{ fontSize: 11, color: '#9ca3af' }}>
-            LLM {status.llm_enabled ? '🟢' : '⚪'} · 推送 {(status.telegram_enabled || status.discord_enabled) ? '🟢' : '⚪'}
-          </div>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {status && (
+            <div style={{ fontSize: 11, color: '#9ca3af' }}>
+              {t.statusBar(status.llm_enabled, status.telegram_enabled || status.discord_enabled)}
+            </div>
+          )}
+          <button
+            onClick={toggleLang}
+            style={{
+              background: '#1f2937',
+              color: '#e5e7eb',
+              border: '1px solid #374151',
+              borderRadius: 8,
+              padding: '5px 9px',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            {lang === 'en' ? '中文' : 'EN'}
+          </button>
+        </div>
       </header>
 
       <nav style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, marginBottom: 14, background: '#111827', padding: 4, borderRadius: 12, border: '1px solid #1f2937' }}>
         {([
-          ['radar', '3秒判断'],
-          ['watchlist', `自选 (${watchlist.length})`],
-          ['history', '胜率复盘'],
-          ['settings', '设置'],
+          ['radar', t.tabs.radar],
+          ['watchlist', t.tabs.watchlist(watchlist.length)],
+          ['history', t.tabs.history],
+          ['settings', t.tabs.settings],
         ] as Array<[TabKey, string]>).map(([k, label]) => (
           <button
             key={k}
@@ -258,7 +278,7 @@ export function App() {
               value={symbol}
               onChange={(e) => setSymbol(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && runAnalyze(symbol)}
-              placeholder="输入美股代码如 NVDA / AAPL"
+              placeholder={t.tickerPlaceholder}
               style={{ flex: 1, padding: '11px 12px', borderRadius: 10, background: '#1f2937', border: '1px solid #374151', color: '#fff', fontSize: 15 }}
             />
             <button
@@ -266,7 +286,7 @@ export function App() {
               onClick={() => runAnalyze(symbol)}
               style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: 10, padding: '11px 16px', fontWeight: 600, opacity: loading ? 0.5 : 1 }}
             >
-              {loading ? '分析中...' : '3秒判断'}
+              {loading ? t.analyzing : t.analyze}
             </button>
           </div>
 
@@ -293,24 +313,24 @@ export function App() {
                   </span>
                 </div>
                 <span style={{ color: ACTION_COLORS[card.action], fontWeight: 700, fontSize: 13 }}>
-                  {ACTION_LABELS[card.action]}
+                  {t.actions[card.action]}
                 </span>
               </div>
 
               <p style={{ margin: '8px 0', fontSize: 14, lineHeight: 1.5 }}>{card.one_liner}</p>
               <div style={{ fontSize: 12, color: '#9ca3af', marginBottom: 8 }}>
-                置信度 {card.confidence}/100 · 技术分 {card.technical.technical_score}/100 · {card.llm_model || 'Deterministic'}
+                {t.confidence} {card.confidence}/100 · {t.techScore} {card.technical.technical_score}/100 · {card.llm_model || 'Deterministic'}
               </div>
 
               {card.overridden_by_guardrail && (
                 <div style={{ background: 'rgba(245,158,11,0.12)', border: '1px solid rgba(245,158,11,0.35)', color: '#fbbf24', borderRadius: 8, padding: '8px 10px', fontSize: 12, marginBottom: 8 }}>
-                  风控覆写：{card.override_reasons.join('；')}
+                  {t.riskOverride}: {card.override_reasons.join('; ')}
                 </div>
               )}
 
               {card.events.flags.length > 0 && (
                 <div style={{ background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.35)', color: '#fca5a5', borderRadius: 8, padding: '8px 10px', fontSize: 12, marginBottom: 10 }}>
-                  事件护栏：{card.events.flags.join(' | ')}
+                  {t.guardrails}: {card.events.flags.join(' | ')}
                 </div>
               )}
 
@@ -318,6 +338,7 @@ export function App() {
                 <div style={{ marginBottom: 12 }}>
                   <KlineChart
                     bars={bars}
+                    lang={lang}
                     entryLow={card.trade_plan.entry_low}
                     entryHigh={card.trade_plan.entry_high}
                     stopLoss={card.trade_plan.stop_loss}
@@ -328,41 +349,41 @@ export function App() {
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8, marginBottom: 12 }}>
                 <div style={{ background: '#0f172a', borderRadius: 10, padding: 10 }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>建议入场带</div>
+                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.entryZone}</div>
                   <strong>${card.trade_plan.entry_low} ~ ${card.trade_plan.entry_high}</strong>
                 </div>
                 <div style={{ background: '#0f172a', borderRadius: 10, padding: 10 }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>盈亏比 (R:R)</div>
+                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.riskReward}</div>
                   <strong>{card.trade_plan.risk_reward}:1 {card.trade_plan.rr_pass ? '✅' : '⚠️'}</strong>
                 </div>
                 <div style={{ background: '#0f172a', borderRadius: 10, padding: 10 }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>止损位 (-{card.trade_plan.risk_pct}%)</div>
+                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.stopLoss} (-{card.trade_plan.risk_pct}%)</div>
                   <strong style={{ color: '#ef4444' }}>${card.trade_plan.stop_loss}</strong>
                 </div>
                 <div style={{ background: '#0f172a', borderRadius: 10, padding: 10 }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>目标位 (+{card.trade_plan.reward_pct}%)</div>
+                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.target} (+{card.trade_plan.reward_pct}%)</div>
                   <strong style={{ color: '#10b981' }}>${card.trade_plan.take_profit}</strong>
                 </div>
               </div>
 
               <div style={{ fontSize: 12, color: '#9ca3af', marginBottom: 8 }}>
-                EMA20 ${card.technical.ema20} (乖离 {card.technical.bias_ema20_pct >= 0 ? '+' : ''}{card.technical.bias_ema20_pct}%) · EMA50 ${card.technical.ema50} · RSI14 {card.technical.rsi14} · ATR14 ${card.technical.atr14}
+                EMA20 ${card.technical.ema20} ({t.bias} {card.technical.bias_ema20_pct >= 0 ? '+' : ''}{card.technical.bias_ema20_pct}%) · EMA50 ${card.technical.ema50} · RSI14 {card.technical.rsi14} · ATR14 ${card.technical.atr14}
               </div>
-              <div style={{ fontSize: 12, color: '#9ca3af', marginBottom: 10 }}>大盘：{card.regime.summary}</div>
+              <div style={{ fontSize: 12, color: '#9ca3af', marginBottom: 10 }}>{t.regime}: {card.regime.summary}</div>
 
-              <div style={{ fontSize: 13, fontWeight: 600 }}>多头依据</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t.bullCase}</div>
               <ul style={{ margin: '4px 0 10px', paddingLeft: 18, fontSize: 13, color: '#d1d5db' }}>
                 {card.bull_points.map((p, i) => <li key={i}>{p}</li>)}
               </ul>
 
-              <div style={{ fontSize: 13, fontWeight: 600 }}>空头 / 风险</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t.bearCase}</div>
               <ul style={{ margin: '4px 0 10px', paddingLeft: 18, fontSize: 13, color: '#d1d5db' }}>
                 {card.bear_points.map((p, i) => <li key={i}>{p}</li>)}
               </ul>
 
               {card.events.recent_sec_filings.length > 0 && (
                 <>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>近 7 日 SEC 公告</div>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>{t.recentSec}</div>
                   <ul style={{ margin: '4px 0 10px', paddingLeft: 18, fontSize: 12, color: '#cbd5e1' }}>
                     {card.events.recent_sec_filings.slice(0, 3).map((f, i) => (
                       <li key={i}>[{f.filing_date}] Form {f.form} — {f.description}</li>
@@ -373,7 +394,7 @@ export function App() {
 
               {card.events.recent_news.length > 0 && (
                 <>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>近期美股新闻</div>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>{t.recentNews}</div>
                   <ul style={{ margin: '4px 0 10px', paddingLeft: 18, fontSize: 12, color: '#cbd5e1' }}>
                     {card.events.recent_news.slice(0, 4).map((n, i) => (
                       <li key={i}>[{n.source}] {n.headline}</li>
@@ -396,31 +417,31 @@ export function App() {
             <input
               value={newSym}
               onChange={(e) => setNewSym(e.target.value)}
-              placeholder="美股代码 (如 AMD)"
+              placeholder={t.watchlist.symPlaceholder}
               style={{ width: 120, padding: '9px 10px', borderRadius: 8, background: '#1f2937', border: '1px solid #374151', color: '#fff', fontSize: 14 }}
             />
             <input
               value={newNote}
               onChange={(e) => setNewNote(e.target.value)}
-              placeholder="备注（可选）"
+              placeholder={t.watchlist.notePlaceholder}
               style={{ flex: 1, padding: '9px 10px', borderRadius: 8, background: '#1f2937', border: '1px solid #374151', color: '#fff', fontSize: 14 }}
             />
             <button onClick={addWatchItem} style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: 8, padding: '9px 14px', fontWeight: 600 }}>
-              添加
+              {t.watchlist.add}
             </button>
           </div>
 
           <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
             <button onClick={triggerFullScan} style={{ background: '#059669', color: '#fff', border: 'none', borderRadius: 8, padding: '8px 14px', fontSize: 13, fontWeight: 600 }}>
-              立即全盘扫描并推送
+              {t.watchlist.scanBtn}
             </button>
             <button onClick={sendTestNotify} style={{ background: '#1f2937', color: '#e5e7eb', border: '1px solid #374151', borderRadius: 8, padding: '8px 14px', fontSize: 13 }}>
-              测试推送通道
+              {t.watchlist.testAlertBtn}
             </button>
           </div>
 
           {watchlist.length === 0 ? (
-            <div style={{ color: '#9ca3af', fontSize: 13 }}>暂无自选股，请先添加。</div>
+            <div style={{ color: '#9ca3af', fontSize: 13 }}>{t.watchlist.empty}</div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {watchlist.map((w) => (
@@ -431,10 +452,10 @@ export function App() {
                   </div>
                   <div style={{ display: 'flex', gap: 8 }}>
                     <button onClick={() => runAnalyze(w.symbol)} style={{ background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: 7, padding: '6px 10px', fontSize: 12 }}>
-                      分析
+                      {t.watchlist.check}
                     </button>
                     <button onClick={() => removeWatchItem(w.symbol)} style={{ background: '#374151', color: '#fca5a5', border: 'none', borderRadius: 7, padding: '6px 10px', fontSize: 12 }}>
-                      删除
+                      {t.watchlist.remove}
                     </button>
                   </div>
                 </div>
@@ -448,27 +469,27 @@ export function App() {
         <div>
           <div style={{ background: '#111827', border: '1px solid #1f2937', borderRadius: 14, padding: 14, marginBottom: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: outcome ? 10 : 0 }}>
-              <strong>历史 BUY 信号后验胜率</strong>
+              <strong>{t.history.title}</strong>
               <button onClick={runEvaluateOutcomes} style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: 8, padding: '7px 12px', fontSize: 13, fontWeight: 600 }}>
-                回填最新胜率
+                {t.history.evaluateBtn}
               </button>
             </div>
             {outcome && (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
                 <div style={{ background: '#0f172a', borderRadius: 8, padding: 8, textAlign: 'center' }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>已评估</div>
+                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.history.evaluated}</div>
                   <strong>{outcome.evaluated_count}</strong>
                 </div>
                 <div style={{ background: '#0f172a', borderRadius: 8, padding: 8, textAlign: 'center' }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>达目标</div>
+                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.history.hitTarget}</div>
                   <strong style={{ color: '#10b981' }}>{outcome.hit_target}</strong>
                 </div>
                 <div style={{ background: '#0f172a', borderRadius: 8, padding: 8, textAlign: 'center' }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>触止损</div>
+                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.history.hitStop}</div>
                   <strong style={{ color: '#ef4444' }}>{outcome.hit_stop}</strong>
                 </div>
                 <div style={{ background: '#0f172a', borderRadius: 8, padding: 8, textAlign: 'center' }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>胜率</div>
+                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.history.winRate}</div>
                   <strong>{outcome.win_rate_pct != null ? `${outcome.win_rate_pct}%` : 'N/A'}</strong>
                 </div>
               </div>
@@ -477,7 +498,7 @@ export function App() {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {history.length === 0 ? (
-              <div style={{ color: '#9ca3af', fontSize: 13, textAlign: 'center', padding: 20 }}>暂无历史分析记录</div>
+              <div style={{ color: '#9ca3af', fontSize: 13, textAlign: 'center', padding: 20 }}>{t.history.empty}</div>
             ) : (
               history.map((r) => (
                 <div
@@ -499,7 +520,7 @@ export function App() {
                       <span style={{ fontSize: 12, color: '#9ca3af', marginLeft: 8 }}>R:R {r.risk_reward}:1</span>
                     </div>
                     <span style={{ color: ACTION_COLORS[r.action], fontWeight: 700, fontSize: 12 }}>
-                      {ACTION_LABELS[r.action]}
+                      {t.actions[r.action]}
                     </span>
                   </div>
                   <div style={{ fontSize: 12, color: '#d1d5db', marginTop: 4 }}>{r.one_liner}</div>
@@ -507,7 +528,7 @@ export function App() {
                     {r.created_at.slice(0, 16).replace('T', ' ')} UTC
                     {r.outcome_status && (
                       <span style={{ marginLeft: 10, color: r.outcome_status === 'HIT_TARGET' ? '#10b981' : r.outcome_status === 'HIT_STOP' ? '#ef4444' : '#f59e0b' }}>
-                        回填: {r.outcome_status} ({r.outcome_return_pct != null ? `${r.outcome_return_pct >= 0 ? '+' : ''}${r.outcome_return_pct}%` : '—'})
+                        {t.history.outcome}: {r.outcome_status} ({r.outcome_return_pct != null ? `${r.outcome_return_pct >= 0 ? '+' : ''}${r.outcome_return_pct}%` : '—'})
                       </span>
                     )}
                   </div>
@@ -520,6 +541,7 @@ export function App() {
 
       {tab === 'settings' && (
         <SettingsPanel
+          lang={lang}
           base={base}
           serverUrl={serverUrl}
           token={token}

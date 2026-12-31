@@ -250,11 +250,11 @@ impl RadarEngine {
             "Return STRICT JSON only with keys: ",
             "action (BUY | WAIT_PULLBACK | SELL_REDUCE | AVOID), ",
             "confidence (integer 0-100), ",
-            "bull_points (array of 2 concise Chinese bullets), ",
-            "bear_points (array of 2 concise Chinese bullets), ",
-            "catalyst (concise Chinese string), ",
-            "invalidation_reason (concise Chinese string), ",
-            "one_liner (one concise Chinese actionable conclusion)."
+            "bull_points (array of 2 concise English bullets), ",
+            "bear_points (array of 2 concise English bullets), ",
+            "catalyst (concise English string), ",
+            "invalidation_reason (concise English string), ",
+            "one_liner (one concise English actionable conclusion)."
         );
 
         #[derive(Serialize)]
@@ -342,7 +342,7 @@ impl RadarEngine {
             catalyst: raw.catalyst,
             invalidation_reason: raw.invalidation_reason,
             one_liner: if raw.one_liner.is_empty() {
-                "请结合关键点位与风控护栏执行。".to_string()
+                "Follow key levels and hard risk guardrails.".to_string()
             } else {
                 raw.one_liner
             },
@@ -362,51 +362,51 @@ pub fn deterministic_verdict(
 
     if tech.bullish_structure {
         bull.push(format!(
-            "中期多头结构成立：现价高于 EMA50({:.2}) 且 EMA20({:.2}) >= EMA50",
+            "Bullish structure intact: price above EMA50 ({:.2}) and EMA20 ({:.2}) >= EMA50",
             tech.ema50, tech.ema20
         ));
     } else {
         bear.push(format!(
-            "趋势偏弱：现价或 EMA20({:.2}) 位于 EMA50({:.2}) 下方",
+            "Weak trend: price or EMA20 ({:.2}) is below EMA50 ({:.2})",
             tech.ema20, tech.ema50
         ));
     }
 
     if plan.rr_pass {
         bull.push(format!(
-            "盈亏比达标：R:R = {:.2}:1（止损 -{:.1}% / 目标 +{:.1}%）",
+            "Risk/reward passes discipline: R:R = {:.2}:1 (stop -{:.1}% / target +{:.1}%)",
             plan.risk_reward, plan.risk_pct, plan.reward_pct
         ));
     } else {
         bear.push(format!(
-            "盈亏比不足：当前 R:R = {:.2}:1，不满足 >= 2:1 纪律",
+            "Insufficient R:R: {:.2}:1 is below the minimum reward-to-risk threshold",
             plan.risk_reward
         ));
     }
 
     if tech.overextended {
         bear.push(format!(
-            "短期乖离过大：偏离 EMA20 达 {:+.2}%，RSI(14)={:.1}，严禁追高",
+            "Overextended above EMA20 ({:+.2}%) or RSI(14)={:.1}; do not chase",
             tech.bias_ema20_pct, tech.rsi14
         ));
     } else {
         bull.push(format!(
-            "位置克制：偏离 EMA20 {:+.2}%，RSI(14)={:.1}，未过热",
+            "Controlled positioning: EMA20 bias {:+.2}%, RSI(14)={:.1} (not overheated)",
             tech.bias_ema20_pct, tech.rsi14
         ));
     }
 
     if regime.high_vix {
         bear.push(format!(
-            "大盘波动率偏高：VIX = {:.2}，须控制仓位",
+            "Elevated market volatility: VIX = {:.2}; size defensively",
             regime.vix.unwrap_or(0.0)
         ));
     }
     if events.earnings_lock {
-        bear.push("临近财报发布窗口，存在跳空风险".to_string());
+        bear.push("Upcoming earnings window carries high gap risk".to_string());
     }
     if events.filing_alert {
-        bear.push("近 7 日存在 SEC 8-K / Form 4 公告，请核查内容".to_string());
+        bear.push("Recent SEC 8-K / Form 4 filings detected within 7 days".to_string());
     }
 
     let action = if !tech.bullish_structure && tech.last_close < tech.ema50 {
@@ -421,19 +421,20 @@ pub fn deterministic_verdict(
 
     let one_liner = match action {
         DecisionAction::Buy => format!(
-            "多头结构清晰且盈亏比 {:.2}:1，可在 ${:.2}-${:.2} 分批低吸，跌破 ${:.2} 止损。",
+            "Bullish structure with {:.2}:1 R:R. Scale in near ${:.2}-${:.2} with hard stop at ${:.2}.",
             plan.risk_reward, plan.entry_low, plan.entry_high, plan.stop_loss
         ),
         DecisionAction::WaitPullback => format!(
-            "暂不追高，耐心等待回踩 ${:.2}-${:.2} 支撑带再评估介入。",
+            "Do not chase spot. Wait for a pullback into ${:.2}-${:.2} support before entering.",
             plan.entry_low, plan.entry_high
         ),
         DecisionAction::SellReduce => format!(
-            "中期趋势走弱（低于 EMA50 ${:.2}），建议反弹减仓或严守 ${:.2} 止损。",
+            "Mid-term trend weakened below EMA50 (${:.2}). Trim on bounces or defend ${:.2} stop.",
             tech.ema50, plan.stop_loss
         ),
         DecisionAction::Avoid => {
-            "触发大盘空头或财报事件护栏，短期高波动，建议先回避。".to_string()
+            "Bearish market regime or earnings lock active. Stay aside until volatility clears."
+                .to_string()
         }
     };
 
@@ -455,14 +456,14 @@ pub fn apply_risk_override(
     if action == DecisionAction::Buy {
         if events.earnings_lock {
             reasons.push(format!(
-                "触发财报护栏（<= {} 天内发财报），禁止新开仓",
+                "Earnings lock triggered (<= {} days to earnings); new longs blocked",
                 config.earnings_lock_days
             ));
             action = DecisionAction::Avoid;
         }
         if tech.overextended {
             reasons.push(format!(
-                "乖离率 {:+.2}% 超出上限 {:.1}% 或 RSI {:.1} 过热，禁止追高",
+                "EMA20 bias {:+.2}% exceeds {:.1}% cap or RSI {:.1} overheated; chasing blocked",
                 tech.bias_ema20_pct, config.max_bias_ema20_pct, tech.rsi14
             ));
             if action == DecisionAction::Buy {
@@ -471,7 +472,7 @@ pub fn apply_risk_override(
         }
         if !plan.rr_pass {
             reasons.push(format!(
-                "机械盈亏比 {:.2}:1 低于门槛 {:.1}:1，降级为等待回踩",
+                "Mechanical R:R {:.2}:1 is below {:.1}:1 minimum; downgraded to WAIT_PULLBACK",
                 plan.risk_reward, config.min_risk_reward
             ));
             if action == DecisionAction::Buy {
@@ -479,13 +480,15 @@ pub fn apply_risk_override(
             }
         }
         if regime.trend == MarketTrend::Bearish {
-            reasons.push("SPY 处于空头结构，逆势做多降级为观望".to_string());
+            reasons.push("SPY regime is Bearish; counter-trend BUY downgraded".to_string());
             if action == DecisionAction::Buy {
                 action = DecisionAction::WaitPullback;
             }
         }
         if !tech.bullish_structure {
-            reasons.push("个股未站稳多头结构（EMA20/EMA50），禁止直接买入".to_string());
+            reasons.push(
+                "Ticker lacks bullish EMA20/EMA50 structure; direct BUY blocked".to_string(),
+            );
             if action == DecisionAction::Buy {
                 action = DecisionAction::WaitPullback;
             }

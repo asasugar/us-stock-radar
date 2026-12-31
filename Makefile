@@ -2,49 +2,49 @@
 
 SYM ?= NVDA
 
-help: ## 显示所有快捷命令
+help: ## Show all available commands
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-test: ## 运行 Rust 全量单测 + 前端类型与构建检查
+test: ## Run Rust unit tests + frontend typecheck & build
 	cargo test
 	cd apps/mobile && bun run build
 
-check: ## 命令行 3 秒美股买卖判断（例: make check SYM="NVDA AAPL"）
+check: ## Run 3-second US stock decision check (e.g. make check SYM="NVDA AAPL")
 	cargo run -q -p radar-cli -- check $(SYM)
 
-server: ## 启动 VPS / 本地后端服务（内置移动端 PWA，默认 :8080）
+server: ## Start VPS / local server (serves mobile PWA on :8080)
 	cargo run -p radar-server
 
-web: ## 仅启动移动端/K线前端开发服（:1420）
+web: ## Start frontend dev server only (:1420)
 	cd apps/mobile && bun run dev
 
-dev: ## 一键前后端联调（同时启动 radar-server + apps/mobile，Ctrl+C 自动回收）
+dev: ## Start backend + frontend together (Ctrl+C stops both)
 	./scripts/dev.sh
 
-build-server: ## 编译 Release 后端与 CLI 单二进制
+build-server: ## Build release radar-server and radar CLI binaries
 	cargo build --release -p radar-server -p radar-cli
 
-build-web: ## 构建 Web / PWA 静态产物
+build-web: ## Build production Web / PWA bundle
 	cd apps/mobile && bun install && bun run build
 
-build-desktop: ## 打包当前系统桌面端（macOS .dmg / Windows .msi / Linux .AppImage）
+build-desktop: ## Build desktop bundle for current OS (.dmg / .msi / .AppImage)
 	cd apps/mobile && bun install && bun run build:desktop
 
-build-android: ## 初始化并打包 Android APK（需本机 Android SDK/NDK）
+build-android: ## Initialize & build Android APK (requires Android SDK/NDK)
 	cd apps/mobile && bun install && ([ -d src-tauri/gen/android ] || bun run init:android -- --ci) && bun run build:android -- --apk
 
-build-ios: ## 初始化并打包 iOS（需 macOS + Xcode）
+build-ios: ## Initialize & build iOS app (requires macOS + Xcode)
 	cd apps/mobile && bun install && ([ -d src-tauri/gen/apple ] || bun run init:ios -- --ci) && bun run build:ios
 
-docker-up: ## VPS 一键 Docker 构建并后台启动（含完整 K 线 PWA）
+docker-up: ## Build and start Docker Compose stack in background
 	docker compose up -d --build
 
-docker-down: ## 停止 Docker 容器
+docker-down: ## Stop Docker Compose stack
 	docker compose down
 
-docker-logs: ## 查看容器实时日志
+docker-logs: ## Tail Docker container logs
 	docker compose logs -f
 
-clean: ## 清理构建产物
+clean: ## Clean build artifacts
 	cargo clean
 	rm -rf apps/mobile/dist apps/mobile/src-tauri/target

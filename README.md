@@ -1,81 +1,67 @@
-# us-stock-radar
+# US Stock Radar
 
-纯美股 AI 盯盘与 3 秒买卖决策系统（Rust Workspace + VPS 后端 + Bun/Vite 8/Tauri 2 全平台客户端）。
+**English** | [简体中文](README_ZH.md)
 
-## 性能栈
+High-performance US equity monitoring and 3-second buy/sell decision workspace powered by **Rust**, **Bun**, **Vite 8 (Rolldown)**, **TypeScript 7**, **TradingView Lightweight Charts 5**, and **Tauri 2**.
 
-- **后端引擎**：Rust 2024 (`tokio` + `axum` + `reqwest 0.13` + `rusqlite 0.44` bundled)，Release 开启 `LTO + strip`，VPS 常驻内存约 20~50MB。
-- **跨端前端**：**Bun** + **Vite 8 (Rolldown)** + **TypeScript 7** + **React 19** + **TradingView Lightweight Charts 5** + **Tauri 2**。
+## Architecture & Tech Stack
 
-## 快捷脚本命令（推荐）
+- **Core & Server (`Rust 2024`)**: `tokio`, `axum`, `reqwest 0.13`, `rusqlite 0.44` (bundled SQLite). Release builds use `LTO + strip` (~20–50 MB RAM footprint on a VPS).
+- **Cross-Platform Client**: **Bun** + **Vite 8** + **TypeScript 7** + **React 19** + **TradingView Lightweight Charts 5** + **Tauri 2** (Web/PWA, macOS, Windows, Linux, Android, iOS).
 
-在仓库根目录直接运行 `make help` 查看全部快捷命令：
+### 3-Layer Decision Funnel
+
+1. **Layer 1 — Market Regime & Event Guardrails (Rust, 0 Token)**: Checks `SPY` / `QQQ` / `^VIX`, free official **SEC EDGAR** (`8-K` / `Form 4`) filings, and optional **Finnhub** earnings calendar (`EARNINGS_LOCK` within N days).
+2. **Layer 2 — Deterministic Technicals & Mechanical Trade Plan (Rust, 0 Token)**: Computes EMA20/50/200, RSI(14), Wilder ATR(14), 20-day VWAP, EMA20 bias, entry zone, stop-loss, take-profit, and R:R ratio. Exact price levels are never delegated to the LLM.
+3. **Layer 3 — Adversarial Bull/Bear LLM Verdict + Hard Risk Override**: Optional OpenAI-compatible JSON review; hard discipline guardrails in Rust always override optimistic LLM `BUY` signals. Every run emits an immutable SHA-256 `run_digest`.
+
+## Quick Commands
+
+Run `make help` in the repository root to list all shortcuts:
 
 ```bash
-make check SYM="NVDA AAPL"   # 命令行 3 秒买卖判断
-make dev                     # 一键启动后端 (:8080) + K 线前端 (:1420)
-make server                  # 仅启动 VPS 后端 + 移动端 PWA
-make test                    # Rust 单测 + 前端类型与构建全量验证
-make build-server            # 编译 Release 后端/CLI 单二进制
-make build-desktop           # 打包当前系统桌面端 (.dmg/.msi/.AppImage)
-make build-android           # 打包 Android APK
-make build-ios               # 打包 iOS (macOS + Xcode)
+make check SYM="NVDA AAPL"   # 3-second CLI buy/sell decision card
+make dev                     # Start backend (:8080) + K-line frontend (:1420)
+make server                  # Start VPS backend + built-in mobile PWA
+make test                    # Run Rust unit tests + frontend typecheck & build
+make build-server            # Build release single binaries (radar-server + radar)
+make build-desktop           # Bundle desktop app (.dmg / .msi / .AppImage)
+make build-android           # Initialize & build Android APK
+make build-ios               # Initialize & build iOS app (macOS + Xcode)
+make docker-up               # Build & run 24/7 Docker stack (256MB memory limit)
 ```
 
-## 1. 配置环境变量
+## 1. Environment Configuration
 
 ```bash
 cp .env.example .env
-# .env.example 已标注全部信息源（Finnhub / Brave / Alpaca / SEC / Telegram 等）官方申请地址
 ```
 
-## 2. Phase 1：命令行 3 秒判断
+- Runs out of the box with **zero API keys** (Yahoo Finance bars/news + SEC EDGAR + deterministic rules).
+- Official signup URLs for optional providers (OpenAI / DeepSeek / OpenRouter / Finnhub / Brave / Alpaca / Telegram / Discord) are documented directly in [.env.example](.env.example).
+- All settings can also be edited live from the mobile/web **Settings** tab (persisted in SQLite `app_settings` with hot reload and masked secrets).
+
+## 2. VPS 24/7 Deployment
+
+**Docker Compose (Recommended — bundles full TradingView K-line PWA)**
 
 ```bash
-cargo test
-cargo run -p radar-cli -- check NVDA AAPL
-```
-
-## 3. Phase 2：VPS 24/7 盯盘后端 + 完整移动端 K 线 PWA
-
-**方式 A：Docker Compose 一键部署（推荐，镜像自带完整 K 线 PWA，限制 256MB 内存）**
-
-```bash
-make docker-up       # 等价于 docker compose up -d --build
+make docker-up
 make docker-logs
 ```
 
-**方式 B：单二进制 + systemd 裸机部署**
+**Bare-Metal Single Binary (`systemd`)**
 
 ```bash
 make build-web && make build-server
-# 复制 target/release/radar-server、apps/mobile/dist、.env 与 deploy/radar-server.service 到 VPS
+# Copy target/release/radar-server, apps/mobile/dist, .env, and deploy/radar-server.service to your VPS
 ```
 
-公网访问建议在 VPS 前面配 [deploy/Caddyfile.example](deploy/Caddyfile.example)（3 行自动 HTTPS）或 **Tailscale**；手机浏览器打开后点「添加到主屏幕」即可全屏当原生 App 使用。
+For HTTPS + Mobile PWA ("Add to Home Screen"), place [deploy/Caddyfile.example](deploy/Caddyfile.example) or **Tailscale** in front of `127.0.0.1:8080`.
 
-### 核心自动化能力
-- **美东定时扫描**：默认 `08:45 ET`（盘前）与 `16:30 ET`（盘后）全盘扫描自选股并推送；
-- **盘中零 Token 到价监控**：默认每 15 分钟在 `08:00–17:30 ET` 核对现价，一旦**进入入场带 / 跌破止损位 / 突破目标位**立刻推送，零 LLM Token 消耗；
-- **胜率回填**：在「胜率复盘」页一键核验历史 `BUY` 建议的止盈/止损命中率。
+## 3. Multi-Platform Client Packaging
 
-## 4. Phase 3：全平台客户端打包（macOS / Windows / Linux / Android / iOS / Web）
-
-```bash
-cd apps/mobile
-bun install
-bun run build          # Web / PWA 静态构建
-
-# 桌面端（当前系统：macOS .dmg / Windows .msi / Linux .AppImage & .deb）
-bun run build:desktop
-
-# Android（.apk / .aab）
-bun run init:android
-bun run build:android
-
-# iOS（需 macOS + Xcode）
-bun run init:ios
-bun run build:ios
-```
-
-推送 `v*` 标签或在 GitHub Actions 手动触发 [release.yml](.github/workflows/release.yml)，可自动云端打包 **Linux 后端二进制 + macOS/Windows/Linux 桌面端 + Android APK**。
+Pushing a `v*` tag or manually triggering [.github/workflows/release.yml](.github/workflows/release.yml) builds:
+- Linux x64 server & CLI binaries
+- macOS, Windows, and Linux desktop installers
+- Android APK

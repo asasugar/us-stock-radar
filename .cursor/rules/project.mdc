@@ -1,0 +1,12 @@
+---
+description: us-stock-radar project rules (English-first, Rust + Bun + Vite 8 + Tauri 2)
+alwaysApply: true
+---
+
+Follow `AGENTS.md` at the repository root as the single source of truth:
+
+1. **English-First**: Keep all code, UI, CLI, alerts, prompts, and `README.md` in English; sync `README_ZH.md` on major doc updates.
+2. **Performance Stack**: Rust 2024 + Bun + Vite 8 + TypeScript 7 + React 19 + Tauri 2; use `bun` exclusively in `apps/mobile` and prefer latest stable versions.
+3. **Decision & Risk Iron Laws**: Compute all indicators and price levels deterministically in `crates/core/src/indicators.rs` (never let LLM invent numbers); Rust Risk Override always supersedes LLM; keep secondary data sources Fail-Open.
+4. **Settings & Security**: Preserve `SQLite app_settings > .env > default` hot reload; never return plaintext secrets from `/api/settings`; preserve secrets on empty input; sync `.env.example`, `crates/server/src/settings.rs`, and `apps/mobile/src/components/SettingsPanel.tsx`.
+5. **Verification & Git**: Run `make test` before completing tasks; never run `git commit` / `git push` / `git tag` without explicit user confirmation.
