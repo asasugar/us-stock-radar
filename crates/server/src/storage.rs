@@ -102,8 +102,46 @@ impl RadarStore {
                 last_action TEXT NOT NULL,
                 last_sent_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             ",
         )?;
+        Ok(())
+    }
+
+    pub fn load_all_settings(&self) -> Result<std::collections::HashMap<String, String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT key, value FROM app_settings")?;
+        let mut map = std::collections::HashMap::new();
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        for r in rows {
+            let (k, v) = r?;
+            map.insert(k, v);
+        }
+        Ok(map)
+    }
+
+    pub fn upsert_settings(
+        &self,
+        updates: &std::collections::HashMap<String, String>,
+        clear_keys: &[String],
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        for key in clear_keys {
+            conn.execute("DELETE FROM app_settings WHERE key = ?1", params![key])?;
+        }
+        for (k, v) in updates {
+            conn.execute(
+                "INSERT INTO app_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                params![k, v, now],
+            )?;
+        }
         Ok(())
     }
 

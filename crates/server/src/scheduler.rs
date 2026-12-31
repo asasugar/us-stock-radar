@@ -1,38 +1,36 @@
 use std::collections::HashSet;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Timelike, Utc, Weekday};
 use chrono_tz::America::New_York;
 use radar_core::{DecisionAction, RadarEngine};
 use tracing::{info, warn};
 
+use crate::RuntimeBundle;
 use crate::notify::Notifier;
 use crate::storage::RadarStore;
 
-pub fn spawn_us_scheduler(
-    engine: Arc<RadarEngine>,
-    store: Arc<RadarStore>,
-    notifier: Arc<Notifier>,
-    et_times: Vec<String>,
-    cooldown_minutes: i64,
-) {
-    if et_times.is_empty() {
-        return;
-    }
-
+pub fn spawn_us_scheduler(runtime: Arc<RwLock<RuntimeBundle>>, store: Arc<RadarStore>) {
     tokio::spawn(async move {
         let mut triggered_slots: HashSet<String> = HashSet::new();
-        info!(
-            "US Eastern scheduler active for slots: {}",
-            et_times.join(", ")
-        );
+        info!("US Eastern scheduler loop started (hot-reload enabled)");
 
         loop {
+            let (et_times, engine, notifier, cooldown_minutes) = {
+                let guard = runtime.read().unwrap();
+                (
+                    guard.schedule_et_times.clone(),
+                    guard.engine.clone(),
+                    guard.notifier.clone(),
+                    guard.alert_cooldown_minutes,
+                )
+            };
+
             let now_et = Utc::now().with_timezone(&New_York);
             let is_weekday = !matches!(now_et.weekday(), Weekday::Sat | Weekday::Sun);
 
-            if is_weekday {
+            if is_weekday && !et_times.is_empty() {
                 let hhmm = now_et.format("%H:%M").to_string();
                 let date_slot = format!("{} {}", now_et.format("%Y-%m-%d"), hhmm);
 
@@ -54,28 +52,29 @@ pub fn spawn_us_scheduler(
 }
 
 /// Zero-token intraday price-level watchdog during US regular + extended hours (08:00 - 17:30 ET).
-/// Checks whether spot price enters the latest entry zone, hits stop-loss, or reaches take-profit.
-pub fn spawn_intraday_price_watcher(
-    engine: Arc<RadarEngine>,
-    store: Arc<RadarStore>,
-    notifier: Arc<Notifier>,
-    poll_minutes: u64,
-    cooldown_minutes: i64,
-) {
-    if poll_minutes == 0 {
-        info!("Intraday price watcher disabled (RADAR_INTRADAY_POLL_MINUTES=0)");
-        return;
-    }
-
+/// Reads latest poll interval, engine, and notifier dynamically so settings take effect without restart.
+pub fn spawn_intraday_price_watcher(runtime: Arc<RwLock<RuntimeBundle>>, store: Arc<RadarStore>) {
     tokio::spawn(async move {
-        info!(
-            "Intraday zero-token price watcher active every {}m (08:00-17:30 ET weekdays)",
-            poll_minutes
-        );
-        let interval = Duration::from_secs(poll_minutes * 60);
+        info!("Intraday zero-token price watcher started (hot-reload enabled)");
+        let mut last_poll = Instant::now();
 
         loop {
-            tokio::time::sleep(interval).await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+
+            let (poll_minutes, engine, notifier, cooldown_minutes) = {
+                let guard = runtime.read().unwrap();
+                (
+                    guard.intraday_poll_minutes,
+                    guard.engine.clone(),
+                    guard.notifier.clone(),
+                    guard.alert_cooldown_minutes,
+                )
+            };
+
+            if poll_minutes == 0 || last_poll.elapsed() < Duration::from_secs(poll_minutes * 60) {
+                continue;
+            }
+            last_poll = Instant::now();
 
             let now_et = Utc::now().with_timezone(&New_York);
             if matches!(now_et.weekday(), Weekday::Sat | Weekday::Sun) {

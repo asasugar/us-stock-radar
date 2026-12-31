@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { KlineChart } from './components/KlineChart';
+import { SettingsPanel } from './components/SettingsPanel';
 import type {
   ConfigStatus,
   DecisionAction,
@@ -10,7 +11,7 @@ import type {
   WatchlistItem,
 } from './types';
 
-type TabKey = 'radar' | 'watchlist' | 'history';
+type TabKey = 'radar' | 'watchlist' | 'history' | 'settings';
 
 const ACTION_LABELS: Record<DecisionAction, string> = {
   BUY: '🟢 可分批建仓',
@@ -30,7 +31,6 @@ export function App() {
   const [tab, setTab] = useState<TabKey>('radar');
   const [serverUrl, setServerUrl] = useState(() => localStorage.getItem('radar_server_url') || '');
   const [token, setToken] = useState(() => localStorage.getItem('radar_token') || '');
-  const [showSettings, setShowSettings] = useState(false);
 
   const [symbol, setSymbol] = useState('NVDA');
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
@@ -183,12 +183,14 @@ export function App() {
     }
   }
 
-  function saveSettings() {
-    localStorage.setItem('radar_server_url', serverUrl.trim());
-    localStorage.setItem('radar_token', token.trim());
-    setShowSettings(false);
-    refreshData();
-    showToast('连接配置已保存');
+  function saveConnection(nextUrl: string, nextToken: string) {
+    const cleanUrl = nextUrl.trim();
+    const cleanToken = nextToken.trim();
+    setServerUrl(cleanUrl);
+    setToken(cleanToken);
+    localStorage.setItem('radar_server_url', cleanUrl);
+    localStorage.setItem('radar_token', cleanToken);
+    showToast('连接配置已更新');
   }
 
   const quickSymbols = watchlist.length > 0 ? watchlist.map((w) => w.symbol) : ['NVDA', 'AAPL', 'MSFT', 'TSLA', 'QQQ'];
@@ -204,19 +206,19 @@ export function App() {
             </div>
           )}
         </div>
-        <button
-          onClick={() => setShowSettings((v) => !v)}
-          style={{ background: '#1f2937', color: '#e5e7eb', border: 'none', borderRadius: 8, padding: '7px 12px', cursor: 'pointer', fontSize: 13 }}
-        >
-          设置
-        </button>
+        {status && (
+          <div style={{ fontSize: 11, color: '#9ca3af' }}>
+            LLM {status.llm_enabled ? '🟢' : '⚪'} · 推送 {(status.telegram_enabled || status.discord_enabled) ? '🟢' : '⚪'}
+          </div>
+        )}
       </header>
 
-      <nav style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginBottom: 14, background: '#111827', padding: 4, borderRadius: 12, border: '1px solid #1f2937' }}>
+      <nav style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, marginBottom: 14, background: '#111827', padding: 4, borderRadius: 12, border: '1px solid #1f2937' }}>
         {([
           ['radar', '3秒判断'],
-          ['watchlist', `自选盯盘 (${watchlist.length})`],
+          ['watchlist', `自选 (${watchlist.length})`],
           ['history', '胜率复盘'],
+          ['settings', '设置'],
         ] as Array<[TabKey, string]>).map(([k, label]) => (
           <button
             key={k}
@@ -226,7 +228,7 @@ export function App() {
               color: tab === k ? '#fff' : '#9ca3af',
               border: 'none',
               borderRadius: 9,
-              padding: '9px 6px',
+              padding: '9px 4px',
               fontSize: 13,
               fontWeight: 600,
               cursor: 'pointer',
@@ -246,42 +248,6 @@ export function App() {
       {error && (
         <div style={{ background: '#111827', border: '1px solid #7f1d1d', color: '#fca5a5', borderRadius: 10, padding: '10px 12px', marginBottom: 10, fontSize: 13 }}>
           {error}
-        </div>
-      )}
-
-      {showSettings && (
-        <div style={{ background: '#111827', border: '1px solid #1f2937', borderRadius: 12, padding: 14, marginBottom: 12 }}>
-          <div style={{ fontSize: 12, color: '#9ca3af', marginBottom: 6 }}>
-            VPS 后端地址（同域 PWA / 本地 dev 留空；独立 APK 填 https://你的域名）
-          </div>
-          <input
-            value={serverUrl}
-            onChange={(e) => setServerUrl(e.target.value)}
-            placeholder="https://stock.yourdomain.com"
-            style={{ width: '100%', padding: 10, borderRadius: 8, background: '#1f2937', border: '1px solid #374151', color: '#fff', marginBottom: 8, boxSizing: 'border-box' }}
-          />
-          <input
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            placeholder="X-Radar-Token（若 VPS 启用了口令）"
-            style={{ width: '100%', padding: 10, borderRadius: 8, background: '#1f2937', border: '1px solid #374151', color: '#fff', marginBottom: 10, boxSizing: 'border-box' }}
-          />
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button onClick={saveSettings} style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: 8, padding: '8px 14px', fontWeight: 600 }}>
-              保存连接
-            </button>
-            <button onClick={sendTestNotify} style={{ background: '#1f2937', color: '#e5e7eb', border: '1px solid #374151', borderRadius: 8, padding: '8px 14px', fontSize: 13 }}>
-              发送测试推送
-            </button>
-          </div>
-          {status && (
-            <div style={{ fontSize: 12, color: '#9ca3af', marginTop: 10, lineHeight: 1.6 }}>
-              LLM: {status.llm_enabled ? '✅' : '❌'} · Finnhub: {status.finnhub_enabled ? '✅' : '❌'} ·
-              Telegram: {status.telegram_enabled ? '✅' : '❌'} · Discord: {status.discord_enabled ? '✅' : '❌'}
-              <br />
-              定时扫描 (ET): {status.schedule_et_times.join(', ') || '未配置'}
-            </div>
-          )}
         </div>
       )}
 
@@ -550,6 +516,21 @@ export function App() {
             )}
           </div>
         </div>
+      )}
+
+      {tab === 'settings' && (
+        <SettingsPanel
+          base={base}
+          serverUrl={serverUrl}
+          token={token}
+          status={status}
+          authHeaders={authHeaders}
+          onSaveConnection={saveConnection}
+          onRefresh={refreshData}
+          onTestNotify={sendTestNotify}
+          onToast={showToast}
+          onError={(msg) => setError(msg)}
+        />
       )}
     </div>
   );

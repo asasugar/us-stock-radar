@@ -104,3 +104,12 @@ export interface ConfigStatus {
   schedule_et_times: string[];
   intraday_poll_minutes: number;
 }
+
+export interface SettingFieldView {
+  key: string;
+  is_secret: boolean;
+  is_set: boolean;
+  value?: string | null;
+  masked?: string | null;
+  source: 'db' | 'env' | 'default' | string;
+}

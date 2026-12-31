@@ -1,12 +1,14 @@
 mod notify;
 mod pwa;
 mod scheduler;
+mod settings;
 mod storage;
 
+use std::collections::HashMap;
 use std::env;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
 use axum::extract::{Path, Query, State};
@@ -16,26 +18,58 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use chrono_tz::America::New_York;
-use radar_core::{DecisionConfig, RadarEngine};
+use radar_core::RadarEngine;
 use serde::{Deserialize, Serialize};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::info;
 
-use crate::notify::{Notifier, NotifierConfig};
+use crate::notify::Notifier;
 use crate::scheduler::{spawn_intraday_price_watcher, spawn_us_scheduler};
+use crate::settings::{
+    SettingFieldView, UpdateSettingsRequest, build_effective_settings, is_allowed_key,
+    is_secret_key,
+};
 use crate::storage::{OutcomeSummary, RadarStore};
+
+pub struct RuntimeBundle {
+    pub engine: Arc<RadarEngine>,
+    pub notifier: Arc<Notifier>,
+    pub access_token: Option<String>,
+    pub llm_enabled: bool,
+    pub finnhub_enabled: bool,
+    pub schedule_et_times: Vec<String>,
+    pub intraday_poll_minutes: u64,
+    pub alert_cooldown_minutes: i64,
+    pub fields: Vec<SettingFieldView>,
+}
+
+impl RuntimeBundle {
+    fn from_store(store: &RadarStore) -> Result<Self> {
+        let db = store.load_all_settings()?;
+        let eff = build_effective_settings(&db);
+        let llm_enabled = eff.decision.openai_api_key.is_some();
+        let finnhub_enabled = eff.decision.finnhub_api_key.is_some();
+        let engine = Arc::new(RadarEngine::new(eff.decision)?);
+        let notifier = Arc::new(Notifier::new(eff.notifier));
+        Ok(Self {
+            engine,
+            notifier,
+            access_token: eff.access_token,
+            llm_enabled,
+            finnhub_enabled,
+            schedule_et_times: eff.schedule_et_times,
+            intraday_poll_minutes: eff.intraday_poll_minutes,
+            alert_cooldown_minutes: eff.alert_cooldown_minutes,
+            fields: eff.fields,
+        })
+    }
+}
 
 #[derive(Clone)]
 struct AppState {
-    engine: Arc<RadarEngine>,
+    runtime: Arc<RwLock<RuntimeBundle>>,
     store: Arc<RadarStore>,
-    notifier: Arc<Notifier>,
-    access_token: Option<String>,
-    llm_enabled: bool,
-    finnhub_enabled: bool,
-    schedule_slots: Vec<String>,
-    intraday_poll_minutes: u64,
 }
 
 fn non_empty_env(k: &str) -> Option<String> {
@@ -46,7 +80,8 @@ fn non_empty_env(k: &str) -> Option<String> {
 }
 
 fn check_auth(state: &AppState, headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
-    let Some(expected) = state.access_token.as_deref() else {
+    let expected = state.runtime.read().unwrap().access_token.clone();
+    let Some(expected) = expected.as_deref() else {
         return Ok(());
     };
     let provided = headers
@@ -92,16 +127,77 @@ async fn config_status(
         .with_timezone(&New_York)
         .format("%Y-%m-%d %H:%M:%S %Z")
         .to_string();
+    let guard = state.runtime.read().unwrap();
     Ok(Json(serde_json::json!({
         "market_time_et": now_et,
-        "auth_enabled": state.access_token.is_some(),
-        "llm_enabled": state.llm_enabled,
-        "finnhub_enabled": state.finnhub_enabled,
-        "telegram_enabled": state.notifier.has_telegram(),
-        "discord_enabled": state.notifier.has_discord(),
-        "schedule_et_times": state.schedule_slots,
-        "intraday_poll_minutes": state.intraday_poll_minutes,
+        "auth_enabled": guard.access_token.is_some(),
+        "llm_enabled": guard.llm_enabled,
+        "finnhub_enabled": guard.finnhub_enabled,
+        "telegram_enabled": guard.notifier.has_telegram(),
+        "discord_enabled": guard.notifier.has_discord(),
+        "schedule_et_times": guard.schedule_et_times,
+        "intraday_poll_minutes": guard.intraday_poll_minutes,
     })))
+}
+
+async fn get_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<SettingFieldView>>, (StatusCode, String)> {
+    check_auth(&state, &headers)?;
+    let fields = state.runtime.read().unwrap().fields.clone();
+    Ok(Json(fields))
+}
+
+async fn update_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateSettingsRequest>,
+) -> Result<Json<Vec<SettingFieldView>>, (StatusCode, String)> {
+    check_auth(&state, &headers)?;
+
+    let mut clean_updates = HashMap::new();
+    for (k, v) in req.values {
+        if !is_allowed_key(&k) {
+            return Err((StatusCode::BAD_REQUEST, format!("unsupported setting key: {k}")));
+        }
+        let trimmed = v.trim().to_string();
+        // Empty input for secret keys keeps existing secret untouched unless explicitly in clear_keys.
+        if trimmed.is_empty() && is_secret_key(&k) {
+            continue;
+        }
+        if !trimmed.is_empty() {
+            clean_updates.insert(k, trimmed);
+        }
+    }
+
+    let mut clean_clears = Vec::new();
+    for k in req.clear_keys {
+        if !is_allowed_key(&k) {
+            return Err((StatusCode::BAD_REQUEST, format!("unsupported clear key: {k}")));
+        }
+        clean_clears.push(k);
+    }
+
+    state
+        .store
+        .upsert_settings(&clean_updates, &clean_clears)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let rebuilt = RuntimeBundle::from_store(&state.store)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("hot reload failed: {e}")))?;
+    let fields = rebuilt.fields.clone();
+    {
+        let mut guard = state.runtime.write().unwrap();
+        *guard = rebuilt;
+    }
+    info!(
+        "Settings updated and hot-reloaded ({} updated, {} cleared)",
+        clean_updates.len(),
+        clean_clears.len()
+    );
+
+    Ok(Json(fields))
 }
 
 async fn test_notify(
@@ -109,15 +205,15 @@ async fn test_notify(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     check_auth(&state, &headers)?;
-    if !state.notifier.is_configured() {
+    let notifier = state.runtime.read().unwrap().notifier.clone();
+    if !notifier.is_configured() {
         return Err((
             StatusCode::BAD_REQUEST,
             "No notification channel configured (set TELEGRAM_BOT_TOKEN+TELEGRAM_CHAT_ID or DISCORD_WEBHOOK_URL)"
                 .to_string(),
         ));
     }
-    let sent = state
-        .notifier
+    let sent = notifier
         .send_test()
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
@@ -130,8 +226,8 @@ async fn analyze_symbol(
     Path(symbol): Path<String>,
 ) -> Result<Json<radar_core::DecisionCard>, (StatusCode, String)> {
     check_auth(&state, &headers)?;
-    let card = state
-        .engine
+    let engine = state.runtime.read().unwrap().engine.clone();
+    let card = engine
         .analyze(&symbol)
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, format!("analyze failed: {e}")))?;
@@ -151,9 +247,9 @@ async fn chart_bars(
     Query(q): Query<ChartQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     check_auth(&state, &headers)?;
+    let engine = state.runtime.read().unwrap().engine.clone();
     let range = q.range.as_deref().unwrap_or("6mo");
-    let (quote, bars) = state
-        .engine
+    let (quote, bars) = engine
         .fetch_chart_bars(&symbol, range)
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, format!("chart fetch failed: {e}")))?;
@@ -233,6 +329,7 @@ async fn evaluate_outcomes(
     headers: HeaderMap,
 ) -> Result<Json<OutcomeSummary>, (StatusCode, String)> {
     check_auth(&state, &headers)?;
+    let engine = state.runtime.read().unwrap().engine.clone();
     let pending = state
         .store
         .list_pending_buy_decisions()
@@ -243,7 +340,7 @@ async fn evaluate_outcomes(
     let mut open_count = 0usize;
 
     for (id, symbol, entry_price, stop_loss, take_profit) in pending {
-        let Ok((quote, _)) = state.engine.fetch_chart_bars(&symbol, "1mo").await else {
+        let Ok((quote, _)) = engine.fetch_chart_bars(&symbol, "1mo").await else {
             open_count += 1;
             continue;
         };
@@ -291,12 +388,15 @@ async fn trigger_scan(
     headers: HeaderMap,
 ) -> Result<Json<ScanResp>, (StatusCode, String)> {
     check_auth(&state, &headers)?;
-    let engine = state.engine.clone();
+    let (engine, notifier, cooldown) = {
+        let guard = state.runtime.read().unwrap();
+        (
+            guard.engine.clone(),
+            guard.notifier.clone(),
+            guard.alert_cooldown_minutes,
+        )
+    };
     let store = state.store.clone();
-    let notifier = state.notifier.clone();
-    let cooldown = non_empty_env("RADAR_ALERT_COOLDOWN_MINUTES")
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(180);
     tokio::spawn(async move {
         scheduler::run_watchlist_scan(&engine, &store, &notifier, cooldown).await;
     });
@@ -318,21 +418,8 @@ async fn main() -> Result<()> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(8080);
     let db_path = non_empty_env("RADAR_DB_PATH").unwrap_or_else(|| "./data/radar.db".to_string());
-    let access_token = non_empty_env("RADAR_ACCESS_TOKEN");
-    let cooldown_minutes: i64 = non_empty_env("RADAR_ALERT_COOLDOWN_MINUTES")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(180);
-    let intraday_poll_minutes: u64 = non_empty_env("RADAR_INTRADAY_POLL_MINUTES")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(15);
 
-    let decision_cfg = DecisionConfig::from_env();
-    let llm_enabled = decision_cfg.openai_api_key.is_some();
-    let finnhub_enabled = decision_cfg.finnhub_api_key.is_some();
-
-    let engine = Arc::new(RadarEngine::new(decision_cfg)?);
     let store = Arc::new(RadarStore::open(&db_path)?);
-
     let seed_symbols: Vec<String> = non_empty_env("RADAR_WATCHLIST")
         .unwrap_or_else(|| "NVDA,AAPL,MSFT,TSLA,META,QQQ,SPY".to_string())
         .split(',')
@@ -341,44 +428,12 @@ async fn main() -> Result<()> {
         .collect();
     store.seed_watchlist(&seed_symbols)?;
 
-    let notifier = Arc::new(Notifier::new(NotifierConfig {
-        telegram_bot_token: non_empty_env("TELEGRAM_BOT_TOKEN"),
-        telegram_chat_id: non_empty_env("TELEGRAM_CHAT_ID"),
-        discord_webhook_url: non_empty_env("DISCORD_WEBHOOK_URL"),
-    }));
+    let runtime = Arc::new(RwLock::new(RuntimeBundle::from_store(&store)?));
 
-    let schedule_slots: Vec<String> = non_empty_env("RADAR_SCHEDULE_ET_TIMES")
-        .unwrap_or_else(|| "08:45,16:30".to_string())
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
+    spawn_us_scheduler(runtime.clone(), store.clone());
+    spawn_intraday_price_watcher(runtime.clone(), store.clone());
 
-    spawn_us_scheduler(
-        engine.clone(),
-        store.clone(),
-        notifier.clone(),
-        schedule_slots.clone(),
-        cooldown_minutes,
-    );
-    spawn_intraday_price_watcher(
-        engine.clone(),
-        store.clone(),
-        notifier.clone(),
-        intraday_poll_minutes,
-        cooldown_minutes,
-    );
-
-    let state = AppState {
-        engine,
-        store,
-        notifier,
-        access_token,
-        llm_enabled,
-        finnhub_enabled,
-        schedule_slots,
-        intraday_poll_minutes,
-    };
+    let state = AppState { runtime, store };
 
     let cors = CorsLayer::new()
         .allow_origin(Any)
@@ -389,6 +444,7 @@ async fn main() -> Result<()> {
         .route("/manifest.webmanifest", get(manifest_json))
         .route("/api/health", get(health))
         .route("/api/config/status", get(config_status))
+        .route("/api/settings", get(get_settings).put(update_settings))
         .route("/api/notify/test", post(test_notify))
         .route("/api/analyze/{symbol}", post(analyze_symbol))
         .route("/api/chart/{symbol}", get(chart_bars))
