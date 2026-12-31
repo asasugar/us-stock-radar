@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 pub struct WatchlistItem {
     pub symbol: String,
     pub note: String,
+    pub avg_cost: Option<f64>,
+    pub shares: Option<f64>,
     pub created_at: String,
 }
 
@@ -71,6 +73,8 @@ impl RadarStore {
             CREATE TABLE IF NOT EXISTS watchlist (
                 symbol TEXT PRIMARY KEY,
                 note TEXT NOT NULL DEFAULT '',
+                avg_cost REAL,
+                shares REAL,
                 created_at TEXT NOT NULL
             );
 
@@ -110,6 +114,9 @@ impl RadarStore {
             );
             ",
         )?;
+        // Idempotent migration for existing databases
+        let _ = conn.execute("ALTER TABLE watchlist ADD COLUMN avg_cost REAL", []);
+        let _ = conn.execute("ALTER TABLE watchlist ADD COLUMN shares REAL", []);
         Ok(())
     }
 
@@ -164,32 +171,58 @@ impl RadarStore {
     pub fn list_watchlist(&self) -> Result<Vec<WatchlistItem>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT symbol, note, created_at FROM watchlist ORDER BY created_at ASC, symbol ASC",
+            "SELECT symbol, note, avg_cost, shares, created_at FROM watchlist ORDER BY created_at ASC, symbol ASC",
         )?;
         let rows = stmt
             .query_map([], |row| {
                 Ok(WatchlistItem {
                     symbol: row.get(0)?,
                     note: row.get(1)?,
-                    created_at: row.get(2)?,
+                    avg_cost: row.get(2)?,
+                    shares: row.get(3)?,
+                    created_at: row.get(4)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
-    pub fn upsert_watchlist(&self, symbol: &str, note: &str) -> Result<WatchlistItem> {
+    pub fn get_watchlist_position(&self, symbol: &str) -> Result<(Option<f64>, Option<f64>)> {
+        let clean = symbol.trim().to_uppercase();
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT avg_cost, shares FROM watchlist WHERE symbol = ?1",
+                params![clean],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.unwrap_or((None, None)))
+    }
+
+    pub fn upsert_watchlist(
+        &self,
+        symbol: &str,
+        note: &str,
+        avg_cost: Option<f64>,
+        shares: Option<f64>,
+    ) -> Result<WatchlistItem> {
         let clean = symbol.trim().to_uppercase();
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO watchlist (symbol, note, created_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(symbol) DO UPDATE SET note = excluded.note",
-            params![clean, note.trim(), now],
+            "INSERT INTO watchlist (symbol, note, avg_cost, shares, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(symbol) DO UPDATE SET
+               note = excluded.note,
+               avg_cost = excluded.avg_cost,
+               shares = excluded.shares",
+            params![clean, note.trim(), avg_cost, shares, now],
         )?;
         Ok(WatchlistItem {
             symbol: clean,
             note: note.trim().to_string(),
+            avg_cost,
+            shares,
             created_at: now,
         })
     }

@@ -12,7 +12,48 @@ export interface OhlcvBar {
 export interface WatchlistItem {
   symbol: string;
   note: string;
+  avg_cost?: number | null;
+  shares?: number | null;
   created_at: string;
+}
+
+export interface PositionContext {
+  avg_cost: number;
+  shares?: number | null;
+  unrealized_pnl_pct: number;
+  unrealized_pnl_usd?: number | null;
+  trailing_stop: number;
+  advice: string;
+}
+
+export interface OptionsSentiment {
+  expiration?: string | null;
+  put_call_volume_ratio?: number | null;
+  put_call_oi_ratio?: number | null;
+  atm_iv_pct?: number | null;
+  implied_move_pct?: number | null;
+  label: string;
+}
+
+export interface FundamentalsSnapshot {
+  forward_pe?: number | null;
+  trailing_pe?: number | null;
+  revenue_growth_yoy_pct?: number | null;
+  gross_margin_pct?: number | null;
+  market_cap_b?: number | null;
+  beta?: number | null;
+  flags: string[];
+}
+
+export interface RuleBacktestStats {
+  lookback_bars: number;
+  horizon_days: number;
+  signals_count: number;
+  wins: number;
+  losses: number;
+  win_rate_pct?: number | null;
+  avg_return_pct?: number | null;
+  summary: string;
 }
 
 export interface DecisionCard {
@@ -38,9 +79,15 @@ export interface DecisionCard {
   technical: {
     ema20: number;
     ema50: number;
+    weekly_trend?: string;
     rsi14: number;
+    macd_hist?: number;
+    macd_bullish?: boolean;
     atr14: number;
     bias_ema20_pct: number;
+    volume_price_signal?: string;
+    rs_vs_spy_20d_pct?: number | null;
+    rs_vs_spy_60d_pct?: number | null;
     technical_score: number;
   };
   trade_plan: {
@@ -62,6 +109,10 @@ export interface DecisionCard {
   };
   bull_points: string[];
   bear_points: string[];
+  position?: PositionContext | null;
+  options?: OptionsSentiment | null;
+  fundamentals?: FundamentalsSnapshot | null;
+  backtest?: RuleBacktestStats | null;
   llm_model?: string | null;
   data_warnings?: string[];
   run_digest: string;

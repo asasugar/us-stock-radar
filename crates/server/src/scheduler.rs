@@ -173,7 +173,10 @@ pub async fn run_watchlist_scan(
     };
 
     for item in items {
-        match engine.analyze(&item.symbol).await {
+        match engine
+            .analyze_with_position(&item.symbol, item.avg_cost, item.shares)
+            .await
+        {
             Ok(card) => {
                 if let Err(e) = store.save_decision(&card) {
                     warn!(

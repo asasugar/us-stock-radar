@@ -227,8 +227,12 @@ async fn analyze_symbol(
 ) -> Result<Json<radar_core::DecisionCard>, (StatusCode, String)> {
     check_auth(&state, &headers)?;
     let engine = state.runtime.read().unwrap().engine.clone();
+    let (avg_cost, shares) = state
+        .store
+        .get_watchlist_position(&symbol)
+        .unwrap_or((None, None));
     let card = engine
-        .analyze(&symbol)
+        .analyze_with_position(&symbol, avg_cost, shares)
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, format!("analyze failed: {e}")))?;
     let _ = state.store.save_decision(&card);
@@ -273,6 +277,10 @@ struct WatchlistReq {
     symbol: String,
     #[serde(default)]
     note: String,
+    #[serde(default)]
+    avg_cost: Option<f64>,
+    #[serde(default)]
+    shares: Option<f64>,
 }
 
 async fn add_watchlist(
@@ -286,7 +294,7 @@ async fn add_watchlist(
     }
     let item = state
         .store
-        .upsert_watchlist(&body.symbol, &body.note)
+        .upsert_watchlist(&body.symbol, &body.note, body.avg_cost, body.shares)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(item))
 }

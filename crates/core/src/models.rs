@@ -23,12 +23,13 @@ pub struct QuoteSnapshot {
     pub provider: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum MarketTrend {
     Bullish,
     Neutral,
     Bearish,
+    #[default]
     Unknown,
 }
 
@@ -51,6 +52,19 @@ pub struct SecFiling {
     pub filing_date: String,
     pub description: String,
     pub accession_number: String,
+    /// Parsed Form 4 transaction direction: "INSIDER_BUY" | "INSIDER_SELL" | "MIXED" | None
+    #[serde(default)]
+    pub insider_action: Option<String>,
+    /// Parsed 8-K item codes with human-readable labels (e.g. "2.02 Results of Operations")
+    #[serde(default)]
+    pub item_labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MacroEvent {
+    pub name: String,
+    pub date: String,
+    pub days_away: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,8 +80,16 @@ pub struct EventGuardrails {
     pub next_earnings_date: Option<String>,
     pub days_to_earnings: Option<i64>,
     pub earnings_lock: bool,
+    #[serde(default)]
+    pub macro_events: Vec<MacroEvent>,
+    #[serde(default)]
+    pub macro_alert: bool,
     pub recent_sec_filings: Vec<SecFiling>,
     pub filing_alert: bool,
+    #[serde(default)]
+    pub insider_buy_detected: bool,
+    #[serde(default)]
+    pub insider_sell_detected: bool,
     pub recent_news: Vec<NewsItem>,
     pub flags: Vec<String>,
 }
@@ -79,12 +101,31 @@ pub struct TechnicalSnapshot {
     pub ema20: f64,
     pub ema50: f64,
     pub ema200: Option<f64>,
+    #[serde(default)]
+    pub weekly_trend: MarketTrend,
     pub rsi14: f64,
+    #[serde(default)]
+    pub macd_line: f64,
+    #[serde(default)]
+    pub macd_signal: f64,
+    #[serde(default)]
+    pub macd_hist: f64,
+    #[serde(default)]
+    pub macd_bullish: bool,
     pub atr14: f64,
     pub atr_pct: f64,
     pub vwap20: f64,
     pub bias_ema20_pct: f64,
     pub volume_ratio_20: f64,
+    /// "BREAKOUT_HIGH_VOL" | "PULLBACK_LOW_VOL" | "DISTRIBUTION_HIGH_VOL" | "NEUTRAL"
+    #[serde(default)]
+    pub volume_price_signal: String,
+    #[serde(default)]
+    pub rs_vs_spy_20d_pct: Option<f64>,
+    #[serde(default)]
+    pub rs_vs_spy_60d_pct: Option<f64>,
+    #[serde(default)]
+    pub rs_vs_qqq_20d_pct: Option<f64>,
     pub swing_low_10: f64,
     pub swing_high_20: f64,
     pub bullish_structure: bool,
@@ -102,6 +143,50 @@ pub struct TradePlan {
     pub risk_pct: f64,
     pub reward_pct: f64,
     pub rr_pass: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PositionContext {
+    pub avg_cost: f64,
+    pub shares: Option<f64>,
+    pub unrealized_pnl_pct: f64,
+    pub unrealized_pnl_usd: Option<f64>,
+    pub trailing_stop: f64,
+    pub advice: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OptionsSentiment {
+    pub expiration: Option<String>,
+    pub put_call_volume_ratio: Option<f64>,
+    pub put_call_oi_ratio: Option<f64>,
+    pub atm_iv_pct: Option<f64>,
+    pub implied_move_pct: Option<f64>,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FundamentalsSnapshot {
+    pub forward_pe: Option<f64>,
+    pub trailing_pe: Option<f64>,
+    pub revenue_growth_yoy_pct: Option<f64>,
+    pub gross_margin_pct: Option<f64>,
+    pub market_cap_b: Option<f64>,
+    pub beta: Option<f64>,
+    #[serde(default)]
+    pub flags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleBacktestStats {
+    pub lookback_bars: usize,
+    pub horizon_days: usize,
+    pub signals_count: usize,
+    pub wins: usize,
+    pub losses: usize,
+    pub win_rate_pct: Option<f64>,
+    pub avg_return_pct: Option<f64>,
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +236,14 @@ pub struct DecisionCard {
     pub technical: TechnicalSnapshot,
     pub trade_plan: TradePlan,
     pub events: EventGuardrails,
+    #[serde(default)]
+    pub position: Option<PositionContext>,
+    #[serde(default)]
+    pub options: Option<OptionsSentiment>,
+    #[serde(default)]
+    pub fundamentals: Option<FundamentalsSnapshot>,
+    #[serde(default)]
+    pub backtest: Option<RuleBacktestStats>,
     pub bull_points: Vec<String>,
     pub bear_points: Vec<String>,
     pub llm_used: bool,

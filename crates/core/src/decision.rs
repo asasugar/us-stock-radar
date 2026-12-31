@@ -9,11 +9,16 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::events::fetch_event_guardrails;
-use crate::indicators::{analyze_technicals, build_trade_plan};
-use crate::market::{fetch_us_daily_bars, fetch_us_market_regime};
+use crate::indicators::{
+    analyze_technicals, build_position_context, build_trade_plan, run_rule_backtest,
+};
+use crate::market::{
+    fetch_us_daily_bars, fetch_us_fundamentals, fetch_us_market_regime, fetch_us_options_sentiment,
+};
 use crate::models::{
-    DecisionAction, DecisionCard, EventGuardrails, LlmVerdict, MarketRegime, MarketTrend,
-    TechnicalSnapshot, TradePlan,
+    DecisionAction, DecisionCard, EventGuardrails, FundamentalsSnapshot, LlmVerdict, MarketRegime,
+    MarketTrend, OptionsSentiment, PositionContext, RuleBacktestStats, TechnicalSnapshot,
+    TradePlan,
 };
 
 #[derive(Debug, Clone)]
@@ -79,7 +84,6 @@ impl RadarEngine {
         Ok(Self { client, config })
     }
 
-    /// Fetch daily OHLCV bars for chart rendering (TradingView Lightweight Charts / PWA).
     pub async fn fetch_chart_bars(
         &self,
         symbol: &str,
@@ -88,17 +92,26 @@ impl RadarEngine {
         fetch_us_daily_bars(&self.client, symbol, range).await
     }
 
-    /// Execute the 3-layer US stock buy/sell decision funnel.
+    /// Execute the 3-layer US stock buy/sell decision funnel (flat / no position).
     pub async fn analyze(&self, symbol: &str) -> Result<DecisionCard> {
+        self.analyze_with_position(symbol, None, None).await
+    }
+
+    /// Execute the 3-layer funnel with optional existing position cost & share count.
+    pub async fn analyze_with_position(
+        &self,
+        symbol: &str,
+        avg_cost: Option<f64>,
+        shares: Option<f64>,
+    ) -> Result<DecisionCard> {
         let clean = symbol.trim().to_uppercase();
         let mut warnings = Vec::new();
-
-        // Parallel fetch: stock bars + market regime + event guardrails
         let mut regime_warnings = Vec::new();
         let mut event_warnings = Vec::new();
 
-        let (stock_res, regime, events) = tokio::join!(
-            fetch_us_daily_bars(&self.client, &clean, "1y"),
+        // Parallel fetch: 2y daily bars (for weekly EMA & 2y rule backtest) + regime + events + fundamentals
+        let (stock_res, regime_tuple, events, fundamentals) = tokio::join!(
+            fetch_us_daily_bars(&self.client, &clean, "2y"),
             fetch_us_market_regime(
                 &self.client,
                 self.config.high_vix_threshold,
@@ -112,18 +125,42 @@ impl RadarEngine {
                 self.config.earnings_lock_days,
                 &mut event_warnings,
             ),
+            fetch_us_fundamentals(
+                &self.client,
+                &clean,
+                self.config.finnhub_api_key.as_deref(),
+            ),
         );
 
         warnings.extend(regime_warnings);
         warnings.extend(event_warnings);
 
         let (quote, bars) = stock_res?;
-        let technical = analyze_technicals(&bars, quote.price, self.config.max_bias_ema20_pct)?;
-        let trade_plan = build_trade_plan(&technical, quote.price, self.config.min_risk_reward);
+        let (regime, spy_bars, qqq_bars) = regime_tuple;
 
-        // Deterministic baseline verdict (works even with zero LLM key)
+        // Fail-open near-term options sentiment (Put/Call ratio, ATM IV, Implied Move)
+        let options = fetch_us_options_sentiment(&self.client, &clean, quote.price).await;
+
+        let technical = analyze_technicals(
+            &bars,
+            quote.price,
+            self.config.max_bias_ema20_pct,
+            spy_bars.as_deref(),
+            qqq_bars.as_deref(),
+        )?;
+        let trade_plan = build_trade_plan(&technical, quote.price, self.config.min_risk_reward);
+        let backtest = run_rule_backtest(
+            &bars,
+            self.config.max_bias_ema20_pct,
+            self.config.min_risk_reward,
+            20,
+        );
+        let position = avg_cost
+            .filter(|&c| c > 0.0 && c.is_finite())
+            .map(|c| build_position_context(c, shares, quote.price, &technical, &trade_plan));
+
         let (base_action, base_conf, mut bull_points, mut bear_points, base_one_liner) =
-            deterministic_verdict(&regime, &technical, &trade_plan, &events);
+            deterministic_verdict(&regime, &technical, &trade_plan, &events, position.as_ref());
 
         // Layer 3: Optional OpenAI-compatible Bull vs Bear adversarial review
         let (proposed_action, confidence, one_liner, llm_used, llm_model) =
@@ -137,6 +174,10 @@ impl RadarEngine {
                         &technical,
                         &trade_plan,
                         &events,
+                        position.as_ref(),
+                        options.as_ref(),
+                        fundamentals.as_ref(),
+                        backtest.as_ref(),
                     )
                     .await
                 {
@@ -167,7 +208,7 @@ impl RadarEngine {
                 (base_action, base_conf, base_one_liner, false, None)
             };
 
-        // Hard Risk Override in Rust code (never allow LLM to bypass discipline guardrails)
+        // Hard Risk Override in Rust code
         let (final_action, override_reasons) = apply_risk_override(
             proposed_action,
             &regime,
@@ -190,11 +231,14 @@ impl RadarEngine {
             "last_close": technical.last_close,
             "ema20": technical.ema20,
             "ema50": technical.ema50,
+            "weekly": technical.weekly_trend,
+            "rs20": technical.rs_vs_spy_20d_pct,
             "rsi14": technical.rsi14,
             "atr14": technical.atr14,
             "rr": trade_plan.risk_reward,
             "regime": regime.trend,
             "earnings_lock": events.earnings_lock,
+            "macro_alert": events.macro_alert,
             "action": final_action,
         });
         let run_digest = compute_run_digest(&digest_input.to_string());
@@ -213,6 +257,10 @@ impl RadarEngine {
             technical,
             trade_plan,
             events,
+            position,
+            options,
+            fundamentals,
+            backtest,
             bull_points,
             bear_points,
             llm_used,
@@ -232,6 +280,10 @@ impl RadarEngine {
         tech: &TechnicalSnapshot,
         plan: &TradePlan,
         events: &EventGuardrails,
+        position: Option<&PositionContext>,
+        options: Option<&OptionsSentiment>,
+        fundamentals: Option<&FundamentalsSnapshot>,
+        backtest: Option<&RuleBacktestStats>,
     ) -> Result<LlmVerdict> {
         let prompt_payload = serde_json::json!({
             "symbol": symbol,
@@ -240,13 +292,18 @@ impl RadarEngine {
             "technical": tech,
             "mechanical_trade_plan": plan,
             "event_guardrails": events,
+            "existing_position": position,
+            "options_sentiment": options,
+            "fundamentals": fundamentals,
+            "historical_rule_backtest": backtest,
         });
 
         let system_prompt = concat!(
             "You are a disciplined US equity swing-trading decision committee ",
             "(Bull Analyst vs Bear Analyst + Risk Manager). ",
-            "All prices, indicators, and risk/reward numbers are pre-computed by a deterministic engine; ",
+            "All prices, indicators, relative strength, options ratios, backtest stats, and R:R numbers are pre-computed; ",
             "NEVER invent or alter price levels. ",
+            "If existing_position is present, factor in unrealized PnL and trailing stop management. ",
             "Return STRICT JSON only with keys: ",
             "action (BUY | WAIT_PULLBACK | SELL_REDUCE | AVOID), ",
             "confidence (integer 0-100), ",
@@ -356,20 +413,29 @@ pub fn deterministic_verdict(
     tech: &TechnicalSnapshot,
     plan: &TradePlan,
     events: &EventGuardrails,
+    position: Option<&PositionContext>,
 ) -> (DecisionAction, u8, Vec<String>, Vec<String>, String) {
     let mut bull = Vec::new();
     let mut bear = Vec::new();
 
     if tech.bullish_structure {
         bull.push(format!(
-            "Bullish structure intact: price above EMA50 ({:.2}) and EMA20 ({:.2}) >= EMA50",
-            tech.ema50, tech.ema20
+            "Bullish daily structure (weekly: {:?}): price above EMA50 ({:.2}) and EMA20 ({:.2}) >= EMA50",
+            tech.weekly_trend, tech.ema50, tech.ema20
         ));
     } else {
         bear.push(format!(
-            "Weak trend: price or EMA20 ({:.2}) is below EMA50 ({:.2})",
-            tech.ema20, tech.ema50
+            "Weak trend (weekly: {:?}): price or EMA20 ({:.2}) is below EMA50 ({:.2})",
+            tech.weekly_trend, tech.ema20, tech.ema50
         ));
+    }
+
+    if let Some(rs20) = tech.rs_vs_spy_20d_pct {
+        if rs20 >= 2.0 {
+            bull.push(format!("Outperforming SPY by {:+.2}% over 20d (strong RS)", rs20));
+        } else if rs20 <= -5.0 {
+            bear.push(format!("Lagging SPY by {:+.2}% over 20d (weak relative strength)", rs20));
+        }
     }
 
     if plan.rr_pass {
@@ -389,13 +455,16 @@ pub fn deterministic_verdict(
             "Overextended above EMA20 ({:+.2}%) or RSI(14)={:.1}; do not chase",
             tech.bias_ema20_pct, tech.rsi14
         ));
-    } else {
-        bull.push(format!(
-            "Controlled positioning: EMA20 bias {:+.2}%, RSI(14)={:.1} (not overheated)",
-            tech.bias_ema20_pct, tech.rsi14
-        ));
     }
-
+    if events.insider_buy_detected {
+        bull.push("Open-market insider buying (Form 4 code P) detected in last 7d".to_string());
+    }
+    if events.insider_sell_detected {
+        bear.push("Recent insider selling (Form 4 code S) detected in last 7d".to_string());
+    }
+    if events.macro_alert {
+        bear.push("High-impact US macro event (FOMC/NFP) within 48h".to_string());
+    }
     if regime.high_vix {
         bear.push(format!(
             "Elevated market volatility: VIX = {:.2}; size defensively",
@@ -405,36 +474,42 @@ pub fn deterministic_verdict(
     if events.earnings_lock {
         bear.push("Upcoming earnings window carries high gap risk".to_string());
     }
-    if events.filing_alert {
-        bear.push("Recent SEC 8-K / Form 4 filings detected within 7 days".to_string());
-    }
 
     let action = if !tech.bullish_structure && tech.last_close < tech.ema50 {
         DecisionAction::SellReduce
     } else if events.earnings_lock || regime.trend == MarketTrend::Bearish {
         DecisionAction::Avoid
-    } else if tech.bullish_structure && !tech.overextended && plan.rr_pass && !regime.high_vix {
+    } else if tech.bullish_structure
+        && tech.weekly_trend != MarketTrend::Bearish
+        && !tech.overextended
+        && plan.rr_pass
+        && !regime.high_vix
+    {
         DecisionAction::Buy
     } else {
         DecisionAction::WaitPullback
     };
 
-    let one_liner = match action {
-        DecisionAction::Buy => format!(
-            "Bullish structure with {:.2}:1 R:R. Scale in near ${:.2}-${:.2} with hard stop at ${:.2}.",
-            plan.risk_reward, plan.entry_low, plan.entry_high, plan.stop_loss
-        ),
-        DecisionAction::WaitPullback => format!(
-            "Do not chase spot. Wait for a pullback into ${:.2}-${:.2} support before entering.",
-            plan.entry_low, plan.entry_high
-        ),
-        DecisionAction::SellReduce => format!(
-            "Mid-term trend weakened below EMA50 (${:.2}). Trim on bounces or defend ${:.2} stop.",
-            tech.ema50, plan.stop_loss
-        ),
-        DecisionAction::Avoid => {
-            "Bearish market regime or earnings lock active. Stay aside until volatility clears."
-                .to_string()
+    let one_liner = if let Some(pos) = position {
+        pos.advice.clone()
+    } else {
+        match action {
+            DecisionAction::Buy => format!(
+                "Bullish structure with {:.2}:1 R:R. Scale in near ${:.2}-${:.2} with hard stop at ${:.2}.",
+                plan.risk_reward, plan.entry_low, plan.entry_high, plan.stop_loss
+            ),
+            DecisionAction::WaitPullback => format!(
+                "Do not chase spot. Wait for a pullback into ${:.2}-${:.2} support before entering.",
+                plan.entry_low, plan.entry_high
+            ),
+            DecisionAction::SellReduce => format!(
+                "Mid-term trend weakened below EMA50 (${:.2}). Trim on bounces or defend ${:.2} stop.",
+                tech.ema50, plan.stop_loss
+            ),
+            DecisionAction::Avoid => {
+                "Bearish market regime or earnings lock active. Stay aside until volatility clears."
+                    .to_string()
+            }
         }
     };
 
@@ -460,6 +535,21 @@ pub fn apply_risk_override(
                 config.earnings_lock_days
             ));
             action = DecisionAction::Avoid;
+        }
+        if tech.weekly_trend == MarketTrend::Bearish {
+            reasons.push("Weekly trend is Bearish; avoid buying daily bounces against weekly downtrend".to_string());
+            if action == DecisionAction::Buy {
+                action = DecisionAction::WaitPullback;
+            }
+        }
+        if tech.rs_vs_spy_20d_pct.is_some_and(|rs| rs <= -8.0) {
+            reasons.push(format!(
+                "Severe relative weakness vs SPY ({:+.1}% over 20d); downgraded to WAIT_PULLBACK",
+                tech.rs_vs_spy_20d_pct.unwrap_or(0.0)
+            ));
+            if action == DecisionAction::Buy {
+                action = DecisionAction::WaitPullback;
+            }
         }
         if tech.overextended {
             reasons.push(format!(
@@ -543,12 +633,21 @@ mod tests {
             ema20: 128.0,
             ema50: 120.0,
             ema200: Some(105.0),
+            weekly_trend: MarketTrend::Bullish,
             rsi14: 56.0,
+            macd_line: 1.2,
+            macd_signal: 0.9,
+            macd_hist: 0.3,
+            macd_bullish: true,
             atr14: 3.5,
             atr_pct: 2.69,
             vwap20: 128.5,
             bias_ema20_pct: 1.56,
             volume_ratio_20: 1.1,
+            volume_price_signal: "NEUTRAL".into(),
+            rs_vs_spy_20d_pct: Some(2.5),
+            rs_vs_spy_60d_pct: Some(5.0),
+            rs_vs_qqq_20d_pct: Some(1.5),
             swing_low_10: 124.0,
             swing_high_20: 142.0,
             bullish_structure: true,
@@ -569,8 +668,12 @@ mod tests {
             next_earnings_date: Some("2026-02-01".into()),
             days_to_earnings: Some(2),
             earnings_lock: true,
+            macro_events: vec![],
+            macro_alert: false,
             recent_sec_filings: vec![],
             filing_alert: false,
+            insider_buy_detected: false,
+            insider_sell_detected: false,
             recent_news: vec![],
             flags: vec!["EARNINGS_LOCK".into()],
         };

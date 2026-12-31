@@ -50,6 +50,7 @@ export function App() {
   const [symbol, setSymbol] = useState('NVDA');
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
   const [newSym, setNewSym] = useState('');
+  const [newCost, setNewCost] = useState('');
   const [newNote, setNewNote] = useState('');
 
   const [loading, setLoading] = useState(false);
@@ -141,14 +142,17 @@ export function App() {
   async function addWatchItem() {
     const clean = newSym.trim().toUpperCase();
     if (!clean) return;
+    const parsedCost = newCost.trim() ? Number(newCost.trim()) : null;
+    const avg_cost = parsedCost != null && Number.isFinite(parsedCost) && parsedCost > 0 ? parsedCost : null;
     try {
       const res = await fetch(`${base}/api/watchlist`, {
         method: 'POST',
         headers: authHeaders(),
-        body: JSON.stringify({ symbol: clean, note: newNote.trim() }),
+        body: JSON.stringify({ symbol: clean, note: newNote.trim(), avg_cost }),
       });
       if (!res.ok) throw new Error(await res.text());
       setNewSym('');
+      setNewCost('');
       setNewNote('');
       showToast(t.watchlist.addedToast(clean));
       refreshData();
@@ -390,6 +394,19 @@ export function App() {
                     {card.one_liner}
                   </p>
 
+                  {card.position && (
+                    <div
+                      className={`callout-banner ${card.position.unrealized_pnl_pct >= 0 ? 'callout-success' : 'callout-danger'}`}
+                    >
+                      <strong>{t.positionTitle}:</strong> Avg ${card.position.avg_cost} · PnL{' '}
+                      <span className="tabular">
+                        {card.position.unrealized_pnl_pct >= 0 ? '+' : ''}
+                        {card.position.unrealized_pnl_pct}%
+                      </span>{' '}
+                      · {t.trailingStop} <strong className="tabular">${card.position.trailing_stop}</strong>
+                    </div>
+                  )}
+
                   {card.overridden_by_guardrail && (
                     <div className="callout-banner callout-warn">
                       <strong>{t.riskOverride}:</strong> {card.override_reasons.join('; ')}
@@ -451,9 +468,58 @@ export function App() {
                     EMA20 ${card.technical.ema20} ({t.bias} {card.technical.bias_ema20_pct >= 0 ? '+' : ''}
                     {card.technical.bias_ema20_pct}%) · EMA50 ${card.technical.ema50} · RSI14 {card.technical.rsi14} · ATR14 ${card.technical.atr14}
                   </div>
-                  <div className="sub-caption" style={{ marginBottom: 14 }}>
+                  <div className="sub-caption tabular" style={{ marginBottom: 6 }}>
+                    {t.weekly}: {card.technical.weekly_trend ?? 'N/A'} · MACD {card.technical.macd_hist != null ? `${card.technical.macd_hist >= 0 ? '+' : ''}${card.technical.macd_hist}` : 'N/A'} · {t.rsSpy}:{' '}
+                    {card.technical.rs_vs_spy_20d_pct != null
+                      ? `${card.technical.rs_vs_spy_20d_pct >= 0 ? '+' : ''}${card.technical.rs_vs_spy_20d_pct}%`
+                      : 'N/A'}{' '}
+                    · {t.volPrice}: {card.technical.volume_price_signal ?? 'NEUTRAL'}
+                  </div>
+                  <div className="sub-caption" style={{ marginBottom: 12 }}>
                     {t.regime}: {card.regime.summary}
                   </div>
+
+                  {(card.options || card.fundamentals || card.backtest) && (
+                    <div className="metric-grid" style={{ gridTemplateColumns: '1fr', gap: 8, marginTop: 0 }}>
+                      {card.options && (
+                        <div className="metric-tile">
+                          <div className="metric-label">
+                            {t.optionsTitle} ({card.options.expiration ?? 'near'}) · {card.options.label}
+                          </div>
+                          <div className="sub-caption tabular" style={{ color: 'var(--label)' }}>
+                            P/C Vol {card.options.put_call_volume_ratio ?? 'N/A'} · ATM IV{' '}
+                            {card.options.atm_iv_pct != null ? `${card.options.atm_iv_pct}%` : 'N/A'} · Implied Move{' '}
+                            {card.options.implied_move_pct != null ? `±${card.options.implied_move_pct}%` : 'N/A'}
+                          </div>
+                        </div>
+                      )}
+                      {card.fundamentals && (
+                        <div className="metric-tile">
+                          <div className="metric-label">{t.fundamentalsTitle}</div>
+                          <div className="sub-caption tabular" style={{ color: 'var(--label)' }}>
+                            MCap {card.fundamentals.market_cap_b != null ? `$${card.fundamentals.market_cap_b}B` : 'N/A'} · PE{' '}
+                            {(card.fundamentals.forward_pe ?? card.fundamentals.trailing_pe) != null
+                              ? `${card.fundamentals.forward_pe ?? card.fundamentals.trailing_pe}x`
+                              : 'N/A'}{' '}
+                            · Rev YoY{' '}
+                            {card.fundamentals.revenue_growth_yoy_pct != null
+                              ? `${card.fundamentals.revenue_growth_yoy_pct >= 0 ? '+' : ''}${card.fundamentals.revenue_growth_yoy_pct}%`
+                              : 'N/A'}{' '}
+                            · Beta {card.fundamentals.beta ?? 'N/A'}
+                            {card.fundamentals.flags.length > 0 && ` · ⚠ ${card.fundamentals.flags.join(', ')}`}
+                          </div>
+                        </div>
+                      )}
+                      {card.backtest && (
+                        <div className="metric-tile">
+                          <div className="metric-label">{t.backtestTitle}</div>
+                          <div className="sub-caption tabular" style={{ color: 'var(--label)' }}>
+                            {card.backtest.summary}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div style={{ fontSize: '0.9375rem', fontWeight: 600 }}>{t.bullCase}</div>
                   <ul className="bullet-list">
@@ -519,14 +585,25 @@ export function App() {
                     {t.watchlist.add}
                   </button>
                 </div>
-                <input
-                  className="apple-input"
-                  style={{ marginBottom: 12 }}
-                  value={newNote}
-                  onChange={(e) => setNewNote(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && addWatchItem()}
-                  placeholder={t.watchlist.notePlaceholder}
-                />
+                <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+                  <input
+                    className="apple-input"
+                    style={{ flex: 1 }}
+                    inputMode="decimal"
+                    value={newCost}
+                    onChange={(e) => setNewCost(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && addWatchItem()}
+                    placeholder={t.costPlaceholder}
+                  />
+                  <input
+                    className="apple-input"
+                    style={{ flex: 1 }}
+                    value={newNote}
+                    onChange={(e) => setNewNote(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && addWatchItem()}
+                    placeholder={t.watchlist.notePlaceholder}
+                  />
+                </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <button type="button" className="btn btn-tinted btn-sm" onClick={triggerFullScan}>
                     {t.watchlist.scanBtn}
@@ -547,6 +624,11 @@ export function App() {
                     <div key={w.symbol} className="list-row">
                       <div>
                         <strong style={{ fontSize: '1rem' }}>{w.symbol}</strong>
+                        {w.avg_cost != null && (
+                          <span className="sub-caption tabular" style={{ marginLeft: 8 }}>
+                            Avg ${w.avg_cost}
+                          </span>
+                        )}
                         {w.note && <div className="sub-caption">{w.note}</div>}
                       </div>
                       <div style={{ display: 'flex', gap: 8 }}>

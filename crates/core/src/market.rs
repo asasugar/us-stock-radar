@@ -4,7 +4,16 @@ use reqwest::Client;
 use serde::Deserialize;
 
 use crate::indicators::compute_last_ema;
-use crate::models::{MarketRegime, MarketTrend, OhlcvBar, QuoteSnapshot};
+use crate::models::{
+    FundamentalsSnapshot, MarketRegime, MarketTrend, OhlcvBar, OptionsSentiment, QuoteSnapshot,
+};
+
+fn round2(v: f64) -> f64 {
+    if !v.is_finite() {
+        return 0.0;
+    }
+    (v * 100.0).round() / 100.0
+}
 
 #[derive(Debug, Deserialize)]
 struct YahooChartResponse {
@@ -142,7 +151,7 @@ pub async fn fetch_us_daily_bars(
 
     let last_close = bars.last().unwrap().close;
     let price = result.meta.regular_market_price.unwrap_or(last_close);
-    // Yahoo Finance `chartPreviousClose` reflects the start of the requested range (e.g. 1y ago),
+    // Yahoo Finance `chartPreviousClose` reflects the start of the requested range (e.g. 2y ago),
     // not the previous trading day. Prefer `previousClose`, then the penultimate daily bar.
     let prev_close = result
         .meta
@@ -158,9 +167,9 @@ pub async fn fetch_us_daily_bars(
 
     let quote = QuoteSnapshot {
         symbol: result.meta.symbol.unwrap_or(clean),
-        price: (price * 100.0).round() / 100.0,
-        prev_close: (prev_close * 100.0).round() / 100.0,
-        change_pct: (change_pct * 100.0).round() / 100.0,
+        price: round2(price),
+        prev_close: round2(prev_close),
+        change_pct: round2(change_pct),
         pre_market_price: result.meta.pre_market_price,
         post_market_price: result.meta.post_market_price,
         currency: result.meta.currency.unwrap_or_else(|| "USD".to_string()),
@@ -171,43 +180,46 @@ pub async fn fetch_us_daily_bars(
 }
 
 /// Layer 1 market regime check using SPY, QQQ, and ^VIX (fail-open per symbol).
+/// Also returns SPY and QQQ daily bars for zero-extra-cost Relative Strength computation.
 pub async fn fetch_us_market_regime(
     client: &Client,
     high_vix_threshold: f64,
     warnings: &mut Vec<String>,
-) -> MarketRegime {
+) -> (MarketRegime, Option<Vec<OhlcvBar>>, Option<Vec<OhlcvBar>>) {
     let (spy_res, qqq_res, vix_res) = tokio::join!(
         fetch_us_daily_bars(client, "SPY", "6mo"),
         fetch_us_daily_bars(client, "QQQ", "6mo"),
         fetch_us_daily_bars(client, "^VIX", "1mo"),
     );
 
-    let (spy_price, spy_ema20, spy_ema50) = match spy_res {
+    let (spy_price, spy_ema20, spy_ema50, spy_bars) = match spy_res {
         Ok((q, bars)) => {
             let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
             (
                 Some(q.price),
-                compute_last_ema(&closes, 20).map(|v| (v * 100.0).round() / 100.0),
-                compute_last_ema(&closes, 50).map(|v| (v * 100.0).round() / 100.0),
+                compute_last_ema(&closes, 20).map(round2),
+                compute_last_ema(&closes, 50).map(round2),
+                Some(bars),
             )
         }
         Err(e) => {
             warnings.push(format!("SPY regime unavailable: {e}"));
-            (None, None, None)
+            (None, None, None, None)
         }
     };
 
-    let (qqq_price, qqq_ema20) = match qqq_res {
+    let (qqq_price, qqq_ema20, qqq_bars) = match qqq_res {
         Ok((q, bars)) => {
             let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
             (
                 Some(q.price),
-                compute_last_ema(&closes, 20).map(|v| (v * 100.0).round() / 100.0),
+                compute_last_ema(&closes, 20).map(round2),
+                Some(bars),
             )
         }
         Err(e) => {
             warnings.push(format!("QQQ regime unavailable: {e}"));
-            (None, None)
+            (None, None, None)
         }
     };
 
@@ -238,7 +250,7 @@ pub async fn fetch_us_market_regime(
         trend
     );
 
-    MarketRegime {
+    let regime = MarketRegime {
         spy_price,
         spy_ema20,
         spy_ema50,
@@ -248,5 +260,223 @@ pub async fn fetch_us_market_regime(
         high_vix,
         trend,
         summary,
+    };
+
+    (regime, spy_bars, qqq_bars)
+}
+
+#[derive(Debug, Deserialize)]
+struct YahooOptionChainResp {
+    #[serde(rename = "optionChain")]
+    option_chain: YahooOptionChainBody,
+}
+
+#[derive(Debug, Deserialize)]
+struct YahooOptionChainBody {
+    result: Option<Vec<YahooOptionResult>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct YahooOptionResult {
+    options: Option<Vec<YahooOptionExpiry>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct YahooOptionExpiry {
+    #[serde(rename = "expirationDate")]
+    expiration_date: Option<i64>,
+    calls: Option<Vec<YahooOptionContract>>,
+    puts: Option<Vec<YahooOptionContract>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct YahooOptionContract {
+    strike: Option<f64>,
+    #[serde(rename = "lastPrice")]
+    last_price: Option<f64>,
+    volume: Option<f64>,
+    #[serde(rename = "openInterest")]
+    open_interest: Option<f64>,
+    #[serde(rename = "impliedVolatility")]
+    implied_volatility: Option<f64>,
+}
+
+/// Fail-open near-term US options sentiment (Put/Call volume & OI ratio, ATM IV, Implied Move).
+pub async fn fetch_us_options_sentiment(
+    client: &Client,
+    symbol: &str,
+    spot_price: f64,
+) -> Option<OptionsSentiment> {
+    let clean = symbol.trim().to_uppercase();
+    let url = format!("https://query1.finance.yahoo.com/v7/finance/options/{clean}");
+    let resp = client
+        .get(&url)
+        .header("User-Agent", "Mozilla/5.0 (compatible; us-stock-radar/0.1)")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
     }
+    let body: YahooOptionChainResp = resp.json().await.ok()?;
+    let expiry = body
+        .option_chain
+        .result?
+        .into_iter()
+        .next()?
+        .options?
+        .into_iter()
+        .next()?;
+
+    let calls = expiry.calls.unwrap_or_default();
+    let puts = expiry.puts.unwrap_or_default();
+    if calls.is_empty() && puts.is_empty() {
+        return None;
+    }
+
+    let call_vol: f64 = calls.iter().filter_map(|c| c.volume).sum();
+    let put_vol: f64 = puts.iter().filter_map(|p| p.volume).sum();
+    let call_oi: f64 = calls.iter().filter_map(|c| c.open_interest).sum();
+    let put_oi: f64 = puts.iter().filter_map(|p| p.open_interest).sum();
+
+    let pc_vol = if call_vol > 10.0 {
+        Some(round2(put_vol / call_vol))
+    } else {
+        None
+    };
+    let pc_oi = if call_oi > 10.0 {
+        Some(round2(put_oi / call_oi))
+    } else {
+        None
+    };
+
+    let atm_call = calls.iter().min_by(|a, b| {
+        let da = (a.strike.unwrap_or(0.0) - spot_price).abs();
+        let db = (b.strike.unwrap_or(0.0) - spot_price).abs();
+        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let atm_put = puts.iter().min_by(|a, b| {
+        let da = (a.strike.unwrap_or(0.0) - spot_price).abs();
+        let db = (b.strike.unwrap_or(0.0) - spot_price).abs();
+        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let atm_iv_pct = match (
+        atm_call.and_then(|c| c.implied_volatility),
+        atm_put.and_then(|p| p.implied_volatility),
+    ) {
+        (Some(c), Some(p)) => Some(round2(((c + p) / 2.0) * 100.0)),
+        (Some(c), None) => Some(round2(c * 100.0)),
+        (None, Some(p)) => Some(round2(p * 100.0)),
+        _ => None,
+    };
+
+    let implied_move_pct = if spot_price > 0.0 {
+        match (
+            atm_call.and_then(|c| c.last_price),
+            atm_put.and_then(|p| p.last_price),
+        ) {
+            (Some(c), Some(p)) if c + p > 0.0 => Some(round2(((c + p) / spot_price) * 100.0)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    let expiration = expiry
+        .expiration_date
+        .and_then(|ts| DateTime::<Utc>::from_timestamp(ts, 0))
+        .map(|dt| dt.format("%Y-%m-%d").to_string());
+
+    let label = match pc_vol {
+        Some(r) if r >= 1.25 => "BEARISH_HEDGING".to_string(),
+        Some(r) if r <= 0.65 => "BULLISH_CALL_FLOW".to_string(),
+        Some(_) => "BALANCED".to_string(),
+        None => "LOW_LIQUIDITY".to_string(),
+    };
+
+    Some(OptionsSentiment {
+        expiration,
+        put_call_volume_ratio: pc_vol,
+        put_call_oi_ratio: pc_oi,
+        atm_iv_pct,
+        implied_move_pct,
+        label,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct FinnhubMetricResp {
+    metric: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// Fail-open lightweight fundamentals check via Finnhub `/stock/metric?metric=all` (free tier).
+pub async fn fetch_us_fundamentals(
+    client: &Client,
+    symbol: &str,
+    finnhub_api_key: Option<&str>,
+) -> Option<FundamentalsSnapshot> {
+    let key = finnhub_api_key.filter(|k| !k.is_empty())?;
+    let clean = symbol.trim().to_uppercase();
+    let url = format!(
+        "https://finnhub.io/api/v1/stock/metric?symbol={clean}&metric=all&token={key}"
+    );
+    let resp = client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: FinnhubMetricResp = resp.json().await.ok()?;
+    let m = body.metric?;
+
+    let num = |k: &str| {
+        m.get(k)
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+            .map(round2)
+    };
+
+    let trailing_pe = num("peTTM").or_else(|| num("peNormalizedAnnual"));
+    let forward_pe = num("forwardPE");
+    let revenue_growth_yoy_pct =
+        num("revenueGrowthQuarterlyYoy").or_else(|| num("revenueGrowthTTMYoy"));
+    let gross_margin_pct = num("grossMarginTTM");
+    let market_cap_b = num("marketCapitalization").map(|mc_m| round2(mc_m / 1000.0));
+    let beta = num("beta");
+
+    let mut flags = Vec::new();
+    if let Some(pe) = forward_pe.or(trailing_pe) {
+        if pe > 60.0 {
+            flags.push(format!("RICH_VALUATION (PE {pe:.1}x)"));
+        } else if pe < 0.0 {
+            flags.push("UNPROFITABLE (Negative PE)".to_string());
+        }
+    }
+    if let Some(rev) = revenue_growth_yoy_pct
+        && rev < 0.0
+    {
+        flags.push(format!("REVENUE_CONTRACTION ({rev:+.1}% YoY)"));
+    }
+    if let Some(b) = beta
+        && b >= 1.8
+    {
+        flags.push(format!("HIGH_BETA ({b:.2})"));
+    }
+
+    if trailing_pe.is_none()
+        && forward_pe.is_none()
+        && revenue_growth_yoy_pct.is_none()
+        && market_cap_b.is_none()
+    {
+        return None;
+    }
+
+    Some(FundamentalsSnapshot {
+        forward_pe,
+        trailing_pe,
+        revenue_growth_yoy_pct,
+        gross_margin_pct,
+        market_cap_b,
+        beta,
+        flags,
+    })
 }
