@@ -5,8 +5,10 @@ use serde::Deserialize;
 
 use crate::indicators::compute_last_ema;
 use crate::models::{
-    FundamentalsSnapshot, MarketRegime, MarketTrend, OhlcvBar, OptionsSentiment, QuoteSnapshot,
+    FundamentalsSnapshot, MarketRegime, MarketTrend, OhlcvBar, OptionsSentiment,
+    ProviderCallMetric, QuoteSnapshot,
 };
+use crate::telemetry::metric_from_response;
 
 fn round2(v: f64) -> f64 {
     if !v.is_finite() {
@@ -411,22 +413,32 @@ struct FinnhubMetricResp {
 }
 
 /// Fail-open lightweight fundamentals check via Finnhub `/stock/metric?metric=all` (free tier).
+/// Also returns rate-limit telemetry extracted from Finnhub response headers.
 pub async fn fetch_us_fundamentals(
     client: &Client,
     symbol: &str,
     finnhub_api_key: Option<&str>,
-) -> Option<FundamentalsSnapshot> {
-    let key = finnhub_api_key.filter(|k| !k.is_empty())?;
+) -> (Option<FundamentalsSnapshot>, Option<ProviderCallMetric>) {
+    let Some(key) = finnhub_api_key.filter(|k| !k.is_empty()) else {
+        return (None, None);
+    };
     let clean = symbol.trim().to_uppercase();
     let url = format!(
         "https://finnhub.io/api/v1/stock/metric?symbol={clean}&metric=all&token={key}"
     );
-    let resp = client.get(&url).send().await.ok()?;
+    let Ok(resp) = client.get(&url).send().await else {
+        return (None, Some(crate::telemetry::metric_error("finnhub")));
+    };
+    let metric = metric_from_response("finnhub", resp.status(), resp.headers());
     if !resp.status().is_success() {
-        return None;
+        return (None, Some(metric));
     }
-    let body: FinnhubMetricResp = resp.json().await.ok()?;
-    let m = body.metric?;
+    let Ok(body) = resp.json::<FinnhubMetricResp>().await else {
+        return (None, Some(metric));
+    };
+    let Some(m) = body.metric else {
+        return (None, Some(metric));
+    };
 
     let num = |k: &str| {
         m.get(k)
@@ -467,16 +479,19 @@ pub async fn fetch_us_fundamentals(
         && revenue_growth_yoy_pct.is_none()
         && market_cap_b.is_none()
     {
-        return None;
+        return (None, Some(metric));
     }
 
-    Some(FundamentalsSnapshot {
-        forward_pe,
-        trailing_pe,
-        revenue_growth_yoy_pct,
-        gross_margin_pct,
-        market_cap_b,
-        beta,
-        flags,
-    })
+    (
+        Some(FundamentalsSnapshot {
+            forward_pe,
+            trailing_pe,
+            revenue_growth_yoy_pct,
+            gross_margin_pct,
+            market_cap_b,
+            beta,
+            flags,
+        }),
+        Some(metric),
+    )
 }

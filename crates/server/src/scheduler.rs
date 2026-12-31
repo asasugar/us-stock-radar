@@ -184,6 +184,7 @@ pub async fn run_watchlist_scan(
                         item.symbol
                     );
                 }
+                let _ = store.record_api_calls(&card.api_calls);
                 let action_str = format!("{:?}", card.action);
                 let actionable = matches!(
                     card.action,

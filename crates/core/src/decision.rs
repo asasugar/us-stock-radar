@@ -17,9 +17,10 @@ use crate::market::{
 };
 use crate::models::{
     DecisionAction, DecisionCard, EventGuardrails, FundamentalsSnapshot, LlmVerdict, MarketRegime,
-    MarketTrend, OptionsSentiment, PositionContext, RuleBacktestStats, TechnicalSnapshot,
-    TradePlan,
+    MarketTrend, OptionsSentiment, PositionContext, ProviderCallMetric, RuleBacktestStats,
+    TechnicalSnapshot, TradePlan,
 };
+use crate::telemetry::metric_from_response;
 
 #[derive(Debug, Clone)]
 pub struct DecisionConfig {
@@ -110,7 +111,7 @@ impl RadarEngine {
         let mut event_warnings = Vec::new();
 
         // Parallel fetch: 2y daily bars (for weekly EMA & 2y rule backtest) + regime + events + fundamentals
-        let (stock_res, regime_tuple, events, fundamentals) = tokio::join!(
+        let (stock_res, regime_tuple, events, (fundamentals, finnhub_metric)) = tokio::join!(
             fetch_us_daily_bars(&self.client, &clean, "2y"),
             fetch_us_market_regime(
                 &self.client,
@@ -134,6 +135,31 @@ impl RadarEngine {
 
         warnings.extend(regime_warnings);
         warnings.extend(event_warnings);
+
+        let mut api_calls: Vec<ProviderCallMetric> = Vec::new();
+        api_calls.push(ProviderCallMetric {
+            provider: "yahoo_finance".to_string(),
+            ok: stock_res.is_ok(),
+            rate_limited: false,
+            rl_limit: None,
+            rl_remaining: None,
+            rl_reset_epoch: None,
+            prompt_tokens: None,
+            completion_tokens: None,
+        });
+        api_calls.push(ProviderCallMetric {
+            provider: "sec_edgar".to_string(),
+            ok: !warnings.iter().any(|w| w.contains("SEC EDGAR")),
+            rate_limited: false,
+            rl_limit: None,
+            rl_remaining: None,
+            rl_reset_epoch: None,
+            prompt_tokens: None,
+            completion_tokens: None,
+        });
+        if let Some(m) = finnhub_metric {
+            api_calls.push(m);
+        }
 
         let (quote, bars) = stock_res?;
         let (regime, spy_bars, qqq_bars) = regime_tuple;
@@ -181,7 +207,8 @@ impl RadarEngine {
                     )
                     .await
                 {
-                    Ok(v) => {
+                    Ok((v, llm_metric)) => {
+                        api_calls.push(llm_metric);
                         if !v.bull_points.is_empty() {
                             bull_points = v.bull_points;
                         }
@@ -197,6 +224,7 @@ impl RadarEngine {
                         )
                     }
                     Err(e) => {
+                        api_calls.push(crate::telemetry::metric_error("llm"));
                         warnings.push(format!("LLM verdict degraded to deterministic rules: {e}"));
                         (base_action, base_conf, base_one_liner, false, None)
                     }
@@ -265,6 +293,7 @@ impl RadarEngine {
             bear_points,
             llm_used,
             llm_model,
+            api_calls,
             data_warnings: warnings,
             run_digest,
         })
@@ -284,7 +313,7 @@ impl RadarEngine {
         options: Option<&OptionsSentiment>,
         fundamentals: Option<&FundamentalsSnapshot>,
         backtest: Option<&RuleBacktestStats>,
-    ) -> Result<LlmVerdict> {
+    ) -> Result<(LlmVerdict, ProviderCallMetric)> {
         let prompt_payload = serde_json::json!({
             "symbol": symbol,
             "spot_price": price,
@@ -323,8 +352,15 @@ impl RadarEngine {
         }
 
         #[derive(Deserialize)]
+        struct ChatUsage {
+            prompt_tokens: Option<i64>,
+            completion_tokens: Option<i64>,
+        }
+
+        #[derive(Deserialize)]
         struct ChatResp {
             choices: Vec<ChatChoice>,
+            usage: Option<ChatUsage>,
         }
 
         #[derive(Deserialize)]
@@ -367,19 +403,27 @@ impl RadarEngine {
             ],
         };
 
-        let resp: ChatResp = self
+        let http_resp = self
             .client
             .post(&endpoint)
             .bearer_auth(api_key)
             .json(&req)
             .send()
             .await
-            .context("LLM HTTP request failed")?
+            .context("LLM HTTP request failed")?;
+
+        let mut llm_metric = metric_from_response("llm", http_resp.status(), http_resp.headers());
+        let resp: ChatResp = http_resp
             .error_for_status()
             .context("LLM returned non-2xx status")?
             .json()
             .await
             .context("failed to parse LLM response envelope")?;
+
+        if let Some(u) = resp.usage {
+            llm_metric.prompt_tokens = u.prompt_tokens;
+            llm_metric.completion_tokens = u.completion_tokens;
+        }
 
         let content = resp
             .choices
@@ -391,20 +435,23 @@ impl RadarEngine {
         let raw: RawVerdict = serde_json::from_str(content.trim())
             .with_context(|| format!("LLM did not return valid JSON verdict: {content}"))?;
 
-        Ok(LlmVerdict {
-            action: raw.action,
-            confidence: raw.confidence,
-            bull_points: raw.bull_points,
-            bear_points: raw.bear_points,
-            catalyst: raw.catalyst,
-            invalidation_reason: raw.invalidation_reason,
-            one_liner: if raw.one_liner.is_empty() {
-                "Follow key levels and hard risk guardrails.".to_string()
-            } else {
-                raw.one_liner
+        Ok((
+            LlmVerdict {
+                action: raw.action,
+                confidence: raw.confidence,
+                bull_points: raw.bull_points,
+                bear_points: raw.bear_points,
+                catalyst: raw.catalyst,
+                invalidation_reason: raw.invalidation_reason,
+                one_liner: if raw.one_liner.is_empty() {
+                    "Follow key levels and hard risk guardrails.".to_string()
+                } else {
+                    raw.one_liner
+                },
+                model: self.config.openai_model.clone(),
             },
-            model: self.config.openai_model.clone(),
-        })
+            llm_metric,
+        ))
     }
 }
 

@@ -3,9 +3,24 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
-use radar_core::DecisionCard;
+use radar_core::{DecisionCard, ProviderCallMetric};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderUsageSummary {
+    pub provider: String,
+    pub today_calls: i64,
+    pub month_calls: i64,
+    pub today_errors: i64,
+    pub today_rate_limited: i64,
+    pub rl_limit: Option<i64>,
+    pub rl_remaining: Option<i64>,
+    pub rl_reset_epoch: Option<i64>,
+    pub today_tokens: i64,
+    pub month_tokens: i64,
+    pub last_called_at: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchlistItem {
@@ -112,6 +127,24 @@ impl RadarStore {
                 value TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS api_usage_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                provider TEXT NOT NULL,
+                day_utc TEXT NOT NULL,
+                month_utc TEXT NOT NULL,
+                ok INTEGER NOT NULL,
+                rate_limited INTEGER NOT NULL,
+                rl_limit INTEGER,
+                rl_remaining INTEGER,
+                rl_reset_epoch INTEGER,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_api_usage_provider_month
+                ON api_usage_events(provider, month_utc);
             ",
         )?;
         // Idempotent migration for existing databases
@@ -150,6 +183,104 @@ impl RadarStore {
             )?;
         }
         Ok(())
+    }
+
+    pub fn record_api_calls(&self, calls: &[ProviderCallMetric]) -> Result<()> {
+        if calls.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now();
+        let day_utc = now.format("%Y-%m-%d").to_string();
+        let month_utc = now.format("%Y-%m").to_string();
+        let now_str = now.to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        for c in calls {
+            conn.execute(
+                "INSERT INTO api_usage_events (
+                    provider, day_utc, month_utc, ok, rate_limited,
+                    rl_limit, rl_remaining, rl_reset_epoch,
+                    prompt_tokens, completion_tokens, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    c.provider,
+                    day_utc,
+                    month_utc,
+                    if c.ok { 1 } else { 0 },
+                    if c.rate_limited { 1 } else { 0 },
+                    c.rl_limit,
+                    c.rl_remaining,
+                    c.rl_reset_epoch,
+                    c.prompt_tokens.unwrap_or(0),
+                    c.completion_tokens.unwrap_or(0),
+                    now_str,
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn summarize_api_usage(&self) -> Result<Vec<ProviderUsageSummary>> {
+        let now = Utc::now();
+        let day_utc = now.format("%Y-%m-%d").to_string();
+        let month_utc = now.format("%Y-%m").to_string();
+        let conn = self.conn.lock().unwrap();
+
+        let providers = ["llm", "finnhub", "sec_edgar", "yahoo_finance"];
+        let mut out = Vec::with_capacity(providers.len());
+
+        for provider in providers {
+            let (today_calls, today_errors, today_rate_limited, today_tokens): (i64, i64, i64, i64) = conn
+                .query_row(
+                    "SELECT COUNT(*),
+                            COALESCE(SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END), 0),
+                            COALESCE(SUM(rate_limited), 0),
+                            COALESCE(SUM(prompt_tokens + completion_tokens), 0)
+                     FROM api_usage_events
+                     WHERE provider = ?1 AND day_utc = ?2",
+                    params![provider, day_utc],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?;
+
+            let (month_calls, month_tokens): (i64, i64) = conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(prompt_tokens + completion_tokens), 0)
+                 FROM api_usage_events
+                 WHERE provider = ?1 AND month_utc = ?2",
+                params![provider, month_utc],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+
+            let latest: Option<(Option<i64>, Option<i64>, Option<i64>, String)> = conn
+                .query_row(
+                    "SELECT rl_limit, rl_remaining, rl_reset_epoch, created_at
+                     FROM api_usage_events
+                     WHERE provider = ?1
+                     ORDER BY id DESC LIMIT 1",
+                    params![provider],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+
+            let (rl_limit, rl_remaining, rl_reset_epoch, last_called_at) = match latest {
+                Some((l, rem, rst, ts)) => (l, rem, rst, Some(ts)),
+                None => (None, None, None, None),
+            };
+
+            out.push(ProviderUsageSummary {
+                provider: provider.to_string(),
+                today_calls,
+                month_calls,
+                today_errors,
+                today_rate_limited,
+                rl_limit,
+                rl_remaining,
+                rl_reset_epoch,
+                today_tokens,
+                month_tokens,
+                last_called_at,
+            });
+        }
+
+        Ok(out)
     }
 
     pub fn seed_watchlist(&self, symbols: &[String]) -> Result<()> {

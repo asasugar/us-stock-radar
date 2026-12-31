@@ -164,3 +164,17 @@ export interface SettingFieldView {
   masked?: string | null;
   source: 'db' | 'env' | 'default' | string;
 }
+
+export interface ProviderUsageSummary {
+  provider: string;
+  today_calls: number;
+  month_calls: number;
+  today_errors: number;
+  today_rate_limited: number;
+  rl_limit?: number | null;
+  rl_remaining?: number | null;
+  rl_reset_epoch?: number | null;
+  today_tokens: number;
+  month_tokens: number;
+  last_called_at?: string | null;
+}

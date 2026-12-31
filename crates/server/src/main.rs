@@ -220,6 +220,18 @@ async fn test_notify(
     Ok(Json(serde_json::json!({ "sent": sent })))
 }
 
+async fn get_usage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<storage::ProviderUsageSummary>>, (StatusCode, String)> {
+    check_auth(&state, &headers)?;
+    let usage = state
+        .store
+        .summarize_api_usage()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(usage))
+}
+
 async fn analyze_symbol(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -236,6 +248,7 @@ async fn analyze_symbol(
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, format!("analyze failed: {e}")))?;
     let _ = state.store.save_decision(&card);
+    let _ = state.store.record_api_calls(&card.api_calls);
     Ok(Json(card))
 }
 
@@ -453,6 +466,7 @@ async fn main() -> Result<()> {
         .route("/api/health", get(health))
         .route("/api/config/status", get(config_status))
         .route("/api/settings", get(get_settings).put(update_settings))
+        .route("/api/usage", get(get_usage))
         .route("/api/notify/test", post(test_notify))
         .route("/api/analyze/{symbol}", post(analyze_symbol))
         .route("/api/chart/{symbol}", get(chart_bars))

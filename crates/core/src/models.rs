@@ -222,6 +222,18 @@ pub struct LlmVerdict {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderCallMetric {
+    pub provider: String,
+    pub ok: bool,
+    pub rate_limited: bool,
+    pub rl_limit: Option<i64>,
+    pub rl_remaining: Option<i64>,
+    pub rl_reset_epoch: Option<i64>,
+    pub prompt_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecisionCard {
     pub symbol: String,
     pub generated_at_utc: DateTime<Utc>,
@@ -248,6 +260,8 @@ pub struct DecisionCard {
     pub bear_points: Vec<String>,
     pub llm_used: bool,
     pub llm_model: Option<String>,
+    #[serde(default)]
+    pub api_calls: Vec<ProviderCallMetric>,
     pub data_warnings: Vec<String>,
     pub run_digest: String,
 }

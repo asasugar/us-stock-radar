@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { COPY, type Lang } from '../i18n';
 import type { ThemePreference } from '../theme';
-import type { ConfigStatus, SettingFieldView } from '../types';
+import type { ConfigStatus, ProviderUsageSummary, SettingFieldView } from '../types';
 
 interface FieldSpec {
   key: string;
@@ -96,13 +96,17 @@ export function SettingsPanel({
   const [localToken, setLocalToken] = useState(token);
   const [fields, setFields] = useState<Record<string, SettingFieldView>>({});
   const [draft, setDraft] = useState<Record<string, string>>({});
+  const [usage, setUsage] = useState<ProviderUsageSummary[]>([]);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(false);
 
   async function loadServerSettings() {
     setLoading(true);
     try {
-      const res = await fetch(`${base}/api/settings`, { headers: authHeaders() });
+      const [res, usageRes] = await Promise.all([
+        fetch(`${base}/api/settings`, { headers: authHeaders() }),
+        fetch(`${base}/api/usage`, { headers: authHeaders() }),
+      ]);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const list: SettingFieldView[] = await res.json();
       const map: Record<string, SettingFieldView> = {};
@@ -113,6 +117,7 @@ export function SettingsPanel({
       }
       setFields(map);
       setDraft(nextDraft);
+      if (usageRes.ok) setUsage(await usageRes.json());
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -212,6 +217,59 @@ export function SettingsPanel({
           ))}
         </div>
       </div>
+
+      {/* API Quota & Usage */}
+      {usage.length > 0 && (
+        <>
+          <div className="section-header">{t.usageSection}</div>
+          <div className="grouped-list">
+            {usage.map((u) => {
+              const nameMap: Record<string, string> = {
+                llm: 'LLM',
+                finnhub: 'Finnhub',
+                sec_edgar: 'SEC EDGAR',
+                yahoo_finance: 'Yahoo Finance',
+              };
+              const fmtTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`);
+              return (
+                <div key={u.provider} className="list-row">
+                  <div>
+                    <strong style={{ fontSize: '0.9375rem' }}>{nameMap[u.provider] ?? u.provider}</strong>
+                    <div className="sub-caption tabular">
+                      {t.usageToday} {u.today_calls} · {t.usageMonth} {u.month_calls}
+                      {u.provider === 'llm' && (u.today_tokens > 0 || u.month_tokens > 0)
+                        ? ` · ${fmtTok(u.today_tokens)}/${fmtTok(u.month_tokens)} ${t.usageTokens}`
+                        : ''}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    {u.rl_remaining != null && u.rl_limit != null ? (
+                      <span
+                        className="tabular"
+                        style={{
+                          fontSize: '0.8125rem',
+                          fontWeight: 600,
+                          color: u.rl_remaining <= Math.max(3, u.rl_limit * 0.15) ? 'var(--red-text)' : 'var(--green-text)',
+                        }}
+                      >
+                        {t.usageRemaining} {u.rl_remaining}/{u.rl_limit}
+                      </span>
+                    ) : u.today_rate_limited > 0 ? (
+                      <span style={{ fontSize: '0.8125rem', fontWeight: 600, color: 'var(--red-text)' }}>
+                        {t.usageRateLimited} ({u.today_rate_limited})
+                      </span>
+                    ) : (
+                      <span className="sub-caption">
+                        {u.provider === 'sec_edgar' || u.provider === 'yahoo_finance' ? t.usageFree : '—'}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
 
       {/* Device Connection */}
       <div className="section-header">{t.connTitle}</div>
