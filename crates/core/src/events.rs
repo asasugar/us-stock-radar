@@ -219,7 +219,61 @@ async fn fetch_finnhub_next_earnings(
     Ok(next)
 }
 
-/// Collect Layer 1 event guardrails (SEC EDGAR + optional Finnhub news/earnings) with fail-open semantics.
+#[derive(Debug, Deserialize)]
+struct YahooSearchResp {
+    news: Option<Vec<YahooSearchNewsItem>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct YahooSearchNewsItem {
+    title: Option<String>,
+    publisher: Option<String>,
+    link: Option<String>,
+    #[serde(rename = "providerPublishTime")]
+    provider_publish_time: Option<i64>,
+}
+
+/// Free zero-key fallback news via Yahoo Finance search endpoint.
+async fn fetch_yahoo_news(client: &Client, symbol: &str) -> Result<Vec<NewsItem>> {
+    let clean = symbol.trim().to_uppercase();
+    let url = format!(
+        "https://query1.finance.yahoo.com/v1/finance/search?q={clean}&quotesCount=0&newsCount=6"
+    );
+    let resp: YahooSearchResp = client
+        .get(&url)
+        .header("User-Agent", "Mozilla/5.0 (compatible; us-stock-radar/0.1)")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+
+    Ok(resp
+        .news
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|item| {
+            let headline = item.title?.trim().to_string();
+            if headline.is_empty() {
+                return None;
+            }
+            let published_at = item
+                .provider_publish_time
+                .and_then(|ts| chrono::DateTime::<Utc>::from_timestamp(ts, 0))
+                .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+                .unwrap_or_default();
+            Some(NewsItem {
+                headline,
+                source: item.publisher.unwrap_or_else(|| "Yahoo Finance".to_string()),
+                published_at,
+                url: item.link.unwrap_or_default(),
+            })
+        })
+        .take(6)
+        .collect())
+}
+
+/// Collect Layer 1 event guardrails (SEC EDGAR + Finnhub/Yahoo news + Finnhub earnings) with fail-open semantics.
 pub async fn fetch_event_guardrails(
     client: &Client,
     symbol: &str,
@@ -239,7 +293,7 @@ pub async fn fetch_event_guardrails(
         (s, Some(n), Some(e))
     } else {
         warnings.push(
-            "FINNHUB_API_KEY not set: skipping company news & earnings calendar (SEC EDGAR still active)"
+            "FINNHUB_API_KEY not set: earnings calendar disabled; using free Yahoo Finance news + SEC EDGAR"
                 .to_string(),
         );
         (sec_fut.await, None, None)
@@ -253,14 +307,21 @@ pub async fn fetch_event_guardrails(
         }
     };
 
-    let recent_news = match news_res {
+    let mut recent_news = match news_res {
         Some(Ok(list)) => list,
         Some(Err(e)) => {
-            warnings.push(format!("Finnhub news degraded: {e}"));
+            warnings.push(format!("Finnhub news degraded, falling back to Yahoo Finance: {e}"));
             Vec::new()
         }
         None => Vec::new(),
     };
+
+    if recent_news.is_empty() {
+        match fetch_yahoo_news(client, symbol).await {
+            Ok(list) => recent_news = list,
+            Err(e) => warnings.push(format!("Yahoo Finance news fallback degraded: {e}")),
+        }
+    }
 
     let next_earnings = match earnings_res {
         Some(Ok(d)) => d,

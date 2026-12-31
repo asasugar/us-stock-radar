@@ -79,6 +79,15 @@ impl RadarEngine {
         Ok(Self { client, config })
     }
 
+    /// Fetch daily OHLCV bars for chart rendering (TradingView Lightweight Charts / PWA).
+    pub async fn fetch_chart_bars(
+        &self,
+        symbol: &str,
+        range: &str,
+    ) -> Result<(crate::models::QuoteSnapshot, Vec<crate::models::OhlcvBar>)> {
+        fetch_us_daily_bars(&self.client, symbol, range).await
+    }
+
     /// Execute the 3-layer US stock buy/sell decision funnel.
     pub async fn analyze(&self, symbol: &str) -> Result<DecisionCard> {
         let clean = symbol.trim().to_uppercase();

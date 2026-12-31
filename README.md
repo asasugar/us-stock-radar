@@ -1,39 +1,67 @@
 # us-stock-radar
 
-纯美股 AI 盯盘与 3 秒买卖决策引擎（Rust Workspace）。
+纯美股 AI 盯盘与 3 秒买卖决策系统（Rust Workspace + VPS 后端 + Bun/Vite 8/Tauri 2 全平台客户端）。
 
-## 核心设计（三层决策漏斗）
+## 性能栈
 
-1. **Layer 1：美股大盘与事件硬护栏（Rust，0 Token）**
-   - 自动拉取 `SPY` / `QQQ` / `^VIX` 判断大盘多空与波动率环境；
-   - 接入免费官方 **SEC EDGAR API** 检查近 7 日 `8-K` / `Form 4` 公告；
-   - 可选接入 **Finnhub** 财报日历与公司新闻，临近财报自动触发 `EARNINGS_LOCK`。
-2. **Layer 2：技术面与机械点位引擎（Rust，0 Token）**
-   - 确定性计算 EMA20/50/200、RSI(14)、Wilder ATR(14)、20 日 VWAP、乖离率与量比；
-   - 机械生成**入场带、止损位、目标位与盈亏比（R:R）**，不让大模型编造价位。
-3. **Layer 3：多空对抗 LLM 终审 + 代码层风控覆写（Risk Override）**
-   - 可选调用 OpenAI 兼容模型做 Bull vs Bear 对抗终审；
-   - 命中硬护栏（财报锁、乖离过高、盈亏比 < 2:1、空头趋势）时，由 Rust 代码强制降级，不盲信 LLM；
-   - 每次分析生成不可变 SHA-256 `run_digest`，便于复盘审计。
+- **后端引擎**：Rust 2024 (`tokio` + `axum` + `reqwest 0.13` + `rusqlite 0.44` bundled)，Release 开启 `LTO + strip`，VPS 常驻内存约 20~50MB。
+- **跨端前端**：**Bun** + **Vite 8 (Rolldown)** + **TypeScript 7** + **React 19** + **TradingView Lightweight Charts 5** + **Tauri 2**。
 
-## 快速开始
+## 快捷脚本命令（推荐）
+
+在仓库根目录直接运行 `make help` 查看全部快捷命令：
 
 ```bash
-# 1. 可选：复制配置模板（不配任何 Key 也能先跑通 Layer 1+2 规则引擎）
-cp .env.example .env
-
-# 2. 运行测试
-cargo test
-
-# 3. 3 秒查看美股买卖决策卡片
-cargo run -p radar-cli -- check NVDA AAPL
-
-# 输出结构化 JSON（供后续 VPS Server / Tauri 2 APK 消费）
-cargo run -p radar-cli -- check NVDA --json
+make check SYM="NVDA AAPL"   # 命令行 3 秒买卖判断
+make dev                     # 一键启动后端 (:8080) + K 线前端 (:1420)
+make server                  # 仅启动 VPS 后端 + 移动端 PWA
+make test                    # Rust 单测 + 前端类型与构建全量验证
+make build-server            # 编译 Release 后端/CLI 单二进制
+make build-desktop           # 打包当前系统桌面端 (.dmg/.msi/.AppImage)
+make build-android           # 打包 Android APK
+make build-ios               # 打包 iOS (macOS + Xcode)
 ```
 
-## 演进路线
+## 1. 配置环境变量
 
-- [x] **Phase 1**：`crates/core` + `crates/cli`（行情 + SEC + 指标 + 三层买卖漏斗 + 风控覆写）
-- [ ] **Phase 2**：`crates/server`（VPS 24/7 定时/异动盯盘 + SQLite 胜率回填 + Telegram 推送）
-- [ ] **Phase 3**：`apps/mobile`（Tauri 2 + React + TradingView Lightweight Charts → Android APK）
+```bash
+cp .env.example .env
+# .env.example 已标注全部信息源（Finnhub / Brave / Alpaca / SEC / Telegram 等）官方申请地址
+```
+
+## 2. Phase 1：命令行 3 秒判断
+
+```bash
+cargo test
+cargo run -p radar-cli -- check NVDA AAPL
+```
+
+## 3. Phase 2：VPS 24/7 盯盘后端 + 移动端 PWA
+
+```bash
+cargo build --release -p radar-server
+./target/release/radar-server
+```
+
+启动后监听 `http://0.0.0.0:8080`（手机浏览器打开可「添加到主屏幕」作为零安装 PWA 使用）。
+
+## 4. Phase 3：全平台客户端打包（macOS / Windows / Linux / Android / iOS / Web）
+
+```bash
+cd apps/mobile
+bun install
+bun run build          # Web / PWA 静态构建
+
+# 桌面端（当前系统：macOS .dmg / Windows .msi / Linux .AppImage & .deb）
+bun run build:desktop
+
+# Android（.apk / .aab）
+bun run init:android
+bun run build:android
+
+# iOS（需 macOS + Xcode）
+bun run init:ios
+bun run build:ios
+```
+
+推送 `v*` 标签或在 GitHub Actions 手动触发 [release.yml](.github/workflows/release.yml)，可自动云端打包 **Linux 后端二进制 + macOS/Windows/Linux 桌面端 + Android APK**。

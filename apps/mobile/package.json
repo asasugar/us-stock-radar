@@ -1,0 +1,34 @@
+{
+  "name": "us-stock-radar-mobile",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "bun@1.3.14",
+  "scripts": {
+    "dev": "bunx --bun vite",
+    "build": "bunx --bun tsc && bunx --bun vite build",
+    "preview": "bunx --bun vite preview",
+    "tauri": "bunx --bun tauri",
+    "dev:desktop": "bunx --bun tauri dev",
+    "build:desktop": "bunx --bun tauri build",
+    "init:android": "bunx --bun tauri android init",
+    "dev:android": "bunx --bun tauri android dev",
+    "build:android": "bunx --bun tauri android build",
+    "init:ios": "bunx --bun tauri ios init",
+    "dev:ios": "bunx --bun tauri ios dev",
+    "build:ios": "bunx --bun tauri ios build"
+  },
+  "dependencies": {
+    "lightweight-charts": "^5.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}
