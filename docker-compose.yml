@@ -1,0 +1,30 @@
+name: us-stock-radar
+
+services:
+  radar-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: us-stock-radar
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - RADAR_SERVER_HOST=0.0.0.0
+      - RADAR_SERVER_PORT=${RADAR_SERVER_PORT:-8080}
+      - RADAR_DB_PATH=/app/data/radar.db
+      - RADAR_WEB_DIST_DIR=/app/web
+    ports:
+      # 建议仅绑定 127.0.0.1，前面挂 Caddy / Cloudflare Tunnel / Tailscale 提供 HTTPS
+      - "127.0.0.1:${RADAR_SERVER_PORT:-8080}:${RADAR_SERVER_PORT:-8080}"
+    volumes:
+      - ./data:/app/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          memory: 256M

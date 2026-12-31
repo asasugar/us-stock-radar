@@ -5,6 +5,7 @@ mod storage;
 
 use std::env;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -13,13 +14,16 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use chrono::Utc;
+use chrono_tz::America::New_York;
 use radar_core::{DecisionConfig, RadarEngine};
 use serde::{Deserialize, Serialize};
 use tower_http::cors::{Any, CorsLayer};
+use tower_http::services::{ServeDir, ServeFile};
 use tracing::info;
 
 use crate::notify::{Notifier, NotifierConfig};
-use crate::scheduler::spawn_us_scheduler;
+use crate::scheduler::{spawn_intraday_price_watcher, spawn_us_scheduler};
 use crate::storage::{OutcomeSummary, RadarStore};
 
 #[derive(Clone)]
@@ -28,6 +32,10 @@ struct AppState {
     store: Arc<RadarStore>,
     notifier: Arc<Notifier>,
     access_token: Option<String>,
+    llm_enabled: bool,
+    finnhub_enabled: bool,
+    schedule_slots: Vec<String>,
+    intraday_poll_minutes: u64,
 }
 
 fn non_empty_env(k: &str) -> Option<String> {
@@ -53,11 +61,14 @@ fn check_auth(state: &AppState, headers: &HeaderMap) -> Result<(), (StatusCode, 
     if provided == Some(expected) {
         Ok(())
     } else {
-        Err((StatusCode::UNAUTHORIZED, "invalid or missing X-Radar-Token".to_string()))
+        Err((
+            StatusCode::UNAUTHORIZED,
+            "invalid or missing X-Radar-Token".to_string(),
+        ))
     }
 }
 
-async fn index_page() -> Html<&'static str> {
+async fn fallback_index_page() -> Html<&'static str> {
     Html(pwa::INDEX_HTML)
 }
 
@@ -70,6 +81,47 @@ async fn manifest_json() -> impl IntoResponse {
 
 async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok", "service": "us-stock-radar" }))
+}
+
+async fn config_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    check_auth(&state, &headers)?;
+    let now_et = Utc::now()
+        .with_timezone(&New_York)
+        .format("%Y-%m-%d %H:%M:%S %Z")
+        .to_string();
+    Ok(Json(serde_json::json!({
+        "market_time_et": now_et,
+        "auth_enabled": state.access_token.is_some(),
+        "llm_enabled": state.llm_enabled,
+        "finnhub_enabled": state.finnhub_enabled,
+        "telegram_enabled": state.notifier.has_telegram(),
+        "discord_enabled": state.notifier.has_discord(),
+        "schedule_et_times": state.schedule_slots,
+        "intraday_poll_minutes": state.intraday_poll_minutes,
+    })))
+}
+
+async fn test_notify(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    check_auth(&state, &headers)?;
+    if !state.notifier.is_configured() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "No notification channel configured (set TELEGRAM_BOT_TOKEN+TELEGRAM_CHAT_ID or DISCORD_WEBHOOK_URL)"
+                .to_string(),
+        ));
+    }
+    let sent = state
+        .notifier
+        .send_test()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "sent": sent })))
 }
 
 async fn analyze_symbol(
@@ -265,14 +317,20 @@ async fn main() -> Result<()> {
     let port: u16 = non_empty_env("RADAR_SERVER_PORT")
         .and_then(|v| v.parse().ok())
         .unwrap_or(8080);
-    let db_path =
-        non_empty_env("RADAR_DB_PATH").unwrap_or_else(|| "./data/radar.db".to_string());
+    let db_path = non_empty_env("RADAR_DB_PATH").unwrap_or_else(|| "./data/radar.db".to_string());
     let access_token = non_empty_env("RADAR_ACCESS_TOKEN");
     let cooldown_minutes: i64 = non_empty_env("RADAR_ALERT_COOLDOWN_MINUTES")
         .and_then(|v| v.parse().ok())
         .unwrap_or(180);
+    let intraday_poll_minutes: u64 = non_empty_env("RADAR_INTRADAY_POLL_MINUTES")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(15);
 
-    let engine = Arc::new(RadarEngine::new(DecisionConfig::from_env())?);
+    let decision_cfg = DecisionConfig::from_env();
+    let llm_enabled = decision_cfg.openai_api_key.is_some();
+    let finnhub_enabled = decision_cfg.finnhub_api_key.is_some();
+
+    let engine = Arc::new(RadarEngine::new(decision_cfg)?);
     let store = Arc::new(RadarStore::open(&db_path)?);
 
     let seed_symbols: Vec<String> = non_empty_env("RADAR_WATCHLIST")
@@ -295,11 +353,19 @@ async fn main() -> Result<()> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
+
     spawn_us_scheduler(
         engine.clone(),
         store.clone(),
         notifier.clone(),
-        schedule_slots,
+        schedule_slots.clone(),
+        cooldown_minutes,
+    );
+    spawn_intraday_price_watcher(
+        engine.clone(),
+        store.clone(),
+        notifier.clone(),
+        intraday_poll_minutes,
         cooldown_minutes,
     );
 
@@ -308,6 +374,10 @@ async fn main() -> Result<()> {
         store,
         notifier,
         access_token,
+        llm_enabled,
+        finnhub_enabled,
+        schedule_slots,
+        intraday_poll_minutes,
     };
 
     let cors = CorsLayer::new()
@@ -315,10 +385,11 @@ async fn main() -> Result<()> {
         .allow_methods(Any)
         .allow_headers(Any);
 
-    let app = Router::new()
-        .route("/", get(index_page))
+    let api_router = Router::new()
         .route("/manifest.webmanifest", get(manifest_json))
         .route("/api/health", get(health))
+        .route("/api/config/status", get(config_status))
+        .route("/api/notify/test", post(test_notify))
         .route("/api/analyze/{symbol}", post(analyze_symbol))
         .route("/api/chart/{symbol}", get(chart_bars))
         .route("/api/watchlist", get(list_watchlist).post(add_watchlist))
@@ -326,8 +397,24 @@ async fn main() -> Result<()> {
         .route("/api/history", get(list_history))
         .route("/api/outcomes/evaluate", post(evaluate_outcomes))
         .route("/api/scan", post(trigger_scan))
-        .layer(cors)
         .with_state(state);
+
+    let web_dist_dir = PathBuf::from(
+        non_empty_env("RADAR_WEB_DIST_DIR").unwrap_or_else(|| "./apps/mobile/dist".to_string()),
+    );
+    let dist_index = web_dist_dir.join("index.html");
+
+    let app = if dist_index.is_file() {
+        info!(
+            "Serving full React + TradingView K-line PWA from {}",
+            web_dist_dir.display()
+        );
+        let serve = ServeDir::new(&web_dist_dir).not_found_service(ServeFile::new(dist_index));
+        api_router.fallback_service(serve).layer(cors)
+    } else {
+        info!("Static web dist not found; serving embedded lightweight mobile PWA");
+        api_router.route("/", get(fallback_index_page)).layer(cors)
+    };
 
     let addr: SocketAddr = format!("{host}:{port}").parse()?;
     info!("us-stock-radar server listening on http://{addr}");

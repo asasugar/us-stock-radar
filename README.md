@@ -36,14 +36,28 @@ cargo test
 cargo run -p radar-cli -- check NVDA AAPL
 ```
 
-## 3. Phase 2：VPS 24/7 盯盘后端 + 移动端 PWA
+## 3. Phase 2：VPS 24/7 盯盘后端 + 完整移动端 K 线 PWA
+
+**方式 A：Docker Compose 一键部署（推荐，镜像自带完整 K 线 PWA，限制 256MB 内存）**
 
 ```bash
-cargo build --release -p radar-server
-./target/release/radar-server
+make docker-up       # 等价于 docker compose up -d --build
+make docker-logs
 ```
 
-启动后监听 `http://0.0.0.0:8080`（手机浏览器打开可「添加到主屏幕」作为零安装 PWA 使用）。
+**方式 B：单二进制 + systemd 裸机部署**
+
+```bash
+make build-web && make build-server
+# 复制 target/release/radar-server、apps/mobile/dist、.env 与 deploy/radar-server.service 到 VPS
+```
+
+公网访问建议在 VPS 前面配 [deploy/Caddyfile.example](deploy/Caddyfile.example)（3 行自动 HTTPS）或 **Tailscale**；手机浏览器打开后点「添加到主屏幕」即可全屏当原生 App 使用。
+
+### 核心自动化能力
+- **美东定时扫描**：默认 `08:45 ET`（盘前）与 `16:30 ET`（盘后）全盘扫描自选股并推送；
+- **盘中零 Token 到价监控**：默认每 15 分钟在 `08:00–17:30 ET` 核对现价，一旦**进入入场带 / 跌破止损位 / 突破目标位**立刻推送，零 LLM Token 消耗；
+- **胜率回填**：在「胜率复盘」页一键核验历史 `BUY` 建议的止盈/止损命中率。
 
 ## 4. Phase 3：全平台客户端打包（macOS / Windows / Linux / Android / iOS / Web）
 

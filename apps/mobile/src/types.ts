@@ -9,6 +9,12 @@ export interface OhlcvBar {
   volume: number;
 }
 
+export interface WatchlistItem {
+  symbol: string;
+  note: string;
+  created_at: string;
+}
+
 export interface DecisionCard {
   symbol: string;
   market_time_et: string;
@@ -50,11 +56,51 @@ export interface DecisionCard {
   events: {
     flags: string[];
     next_earnings_date?: string | null;
-    recent_news: Array<{ headline: string; source: string; published_at: string }>;
+    days_to_earnings?: number | null;
+    recent_news: Array<{ headline: string; source: string; published_at: string; url?: string }>;
     recent_sec_filings: Array<{ form: string; filing_date: string; description: string }>;
   };
   bull_points: string[];
   bear_points: string[];
   llm_model?: string | null;
+  data_warnings?: string[];
   run_digest: string;
+}
+
+export interface DecisionRecord {
+  id: number;
+  symbol: string;
+  action: DecisionAction;
+  confidence: number;
+  spot_price: number;
+  entry_low: number;
+  entry_high: number;
+  stop_loss: number;
+  take_profit: number;
+  risk_reward: number;
+  one_liner: string;
+  run_digest: string;
+  created_at: string;
+  outcome_status?: string | null;
+  outcome_return_pct?: number | null;
+  card: DecisionCard;
+}
+
+export interface OutcomeSummary {
+  evaluated_count: number;
+  hit_target: number;
+  hit_stop: number;
+  open_count: number;
+  win_rate_pct?: number | null;
+}
+
+export interface ConfigStatus {
+  market_time_et: string;
+  auth_enabled: boolean;
+  llm_enabled: boolean;
+  finnhub_enabled: boolean;
+  telegram_enabled: boolean;
+  discord_enabled: boolean;
+  schedule_et_times: string[];
+  intraday_poll_minutes: number;
 }

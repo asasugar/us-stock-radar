@@ -1,0 +1,16 @@
+[Unit]
+Description=US Stock Radar 24/7 Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/us-stock-radar
+EnvironmentFile=/opt/us-stock-radar/.env
+ExecStart=/opt/us-stock-radar/radar-server
+Restart=always
+RestartSec=5
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

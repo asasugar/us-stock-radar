@@ -257,6 +257,25 @@ impl RadarStore {
         Ok(rows)
     }
 
+    pub fn latest_decision_levels(
+        &self,
+        symbol: &str,
+    ) -> Result<Option<(String, f64, f64, f64, f64)>> {
+        let clean = symbol.trim().to_uppercase();
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT action, entry_low, entry_high, stop_loss, take_profit
+                 FROM decisions
+                 WHERE symbol = ?1
+                 ORDER BY id DESC LIMIT 1",
+                params![clean],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
     pub fn update_outcome(&self, id: i64, status: &str, return_pct: f64) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(

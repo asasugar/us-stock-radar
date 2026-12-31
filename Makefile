@@ -1,4 +1,4 @@
-.PHONY: help test check server dev web build-server build-web build-desktop build-android build-ios clean
+.PHONY: help test check server dev web build-server build-web build-desktop build-android build-ios docker-up docker-down docker-logs clean
 
 SYM ?= NVDA
 
@@ -35,6 +35,15 @@ build-android: ## 初始化并打包 Android APK（需本机 Android SDK/NDK）
 
 build-ios: ## 初始化并打包 iOS（需 macOS + Xcode）
 	cd apps/mobile && bun install && ([ -d src-tauri/gen/apple ] || bun run init:ios -- --ci) && bun run build:ios
+
+docker-up: ## VPS 一键 Docker 构建并后台启动（含完整 K 线 PWA）
+	docker compose up -d --build
+
+docker-down: ## 停止 Docker 容器
+	docker compose down
+
+docker-logs: ## 查看容器实时日志
+	docker compose logs -f
 
 clean: ## 清理构建产物
 	cargo clean

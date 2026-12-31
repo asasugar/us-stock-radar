@@ -1,4 +1,6 @@
 use anyhow::Result;
+use chrono::Utc;
+use chrono_tz::America::New_York;
 use radar_core::DecisionCard;
 use reqwest::Client;
 use tracing::warn;
@@ -23,17 +25,23 @@ impl Notifier {
         }
     }
 
-    pub fn is_configured(&self) -> bool {
-        (self.config.telegram_bot_token.is_some() && self.config.telegram_chat_id.is_some())
-            || self.config.discord_webhook_url.is_some()
+    pub fn has_telegram(&self) -> bool {
+        self.config.telegram_bot_token.is_some() && self.config.telegram_chat_id.is_some()
     }
 
-    pub async fn send_card(&self, card: &DecisionCard) -> Result<bool> {
+    pub fn has_discord(&self) -> bool {
+        self.config.discord_webhook_url.is_some()
+    }
+
+    pub fn is_configured(&self) -> bool {
+        self.has_telegram() || self.has_discord()
+    }
+
+    pub async fn send_text(&self, msg: &str) -> Result<bool> {
         if !self.is_configured() {
             return Ok(false);
         }
 
-        let msg = format_alert_message(card);
         let mut sent_any = false;
 
         if let (Some(token), Some(chat_id)) = (
@@ -63,6 +71,21 @@ impl Notifier {
         }
 
         Ok(sent_any)
+    }
+
+    pub async fn send_card(&self, card: &DecisionCard) -> Result<bool> {
+        let msg = format_alert_message(card);
+        self.send_text(&msg).await
+    }
+
+    pub async fn send_test(&self) -> Result<bool> {
+        let now_et = Utc::now()
+            .with_timezone(&New_York)
+            .format("%Y-%m-%d %H:%M:%S %Z");
+        let msg = format!(
+            "[US Radar] 推送通道测试成功 ✅\n美东时间: {now_et}\n后续触发买卖点位、止损警戒或盘前/盘后扫描时将自动推送到此频道。"
+        );
+        self.send_text(&msg).await
     }
 }
 
