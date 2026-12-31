@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AutoThemeIcon,
   MoonIcon,
@@ -10,6 +10,7 @@ import {
 } from './components/Icons';
 import { KlineChart } from './components/KlineChart';
 import { SettingsPanel } from './components/SettingsPanel';
+import { createRadarClient, getInitialRunMode, type RunMode } from './api';
 import { COPY, getInitialLang, type Lang } from './i18n';
 import { useAppleTheme } from './theme';
 import type {
@@ -44,6 +45,7 @@ export function App() {
     useAppleTheme();
 
   const [tab, setTab] = useState<TabKey>('radar');
+  const [runMode, setRunMode] = useState<RunMode>(getInitialRunMode);
   const [serverUrl, setServerUrl] = useState(() => localStorage.getItem('radar_server_url') || '');
   const [token, setToken] = useState(() => localStorage.getItem('radar_token') || '');
 
@@ -63,19 +65,22 @@ export function App() {
   const [outcome, setOutcome] = useState<OutcomeSummary | null>(null);
   const [status, setStatus] = useState<ConfigStatus | null>(null);
 
-  const base = serverUrl.trim().replace(/\/$/, '');
+  const client = useMemo(
+    () => createRadarClient({ mode: runMode, serverUrl, token }),
+    [runMode, serverUrl, token],
+  );
+
+  const handleChangeRunMode = (next: RunMode) => {
+    setRunMode(next);
+    localStorage.setItem('radar_run_mode', next);
+    setError(null);
+  };
 
   const toggleLang = () => {
     const next: Lang = lang === 'en' ? 'zh' : 'en';
     setLang(next);
     localStorage.setItem('radar_lang', next);
   };
-
-  const authHeaders = useCallback((): Record<string, string> => {
-    const h: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (token.trim()) h['X-Radar-Token'] = token.trim();
-    return h;
-  }, [token]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -84,18 +89,18 @@ export function App() {
 
   const refreshData = useCallback(async () => {
     try {
-      const [wRes, hRes, sRes] = await Promise.all([
-        fetch(`${base}/api/watchlist`, { headers: authHeaders() }),
-        fetch(`${base}/api/history?limit=30`, { headers: authHeaders() }),
-        fetch(`${base}/api/config/status`, { headers: authHeaders() }),
+      const [w, h, s] = await Promise.all([
+        client.listWatchlist().catch(() => null),
+        client.listHistory(30).catch(() => null),
+        client.getStatus().catch(() => null),
       ]);
-      if (wRes.ok) setWatchlist(await wRes.json());
-      if (hRes.ok) setHistory(await hRes.json());
-      if (sRes.ok) setStatus(await sRes.json());
+      if (w) setWatchlist(w);
+      if (h) setHistory(h);
+      if (s) setStatus(s);
     } catch {
       // Offline or unconfigured remote VPS
     }
-  }, [base, authHeaders]);
+  }, [client]);
 
   useEffect(() => {
     refreshData();
@@ -113,24 +118,12 @@ export function App() {
     setLoading(true);
     setError(null);
     try {
-      const [cardRes, chartRes] = await Promise.all([
-        fetch(`${base}/api/analyze/${encodeURIComponent(clean)}`, {
-          method: 'POST',
-          headers: authHeaders(),
-        }),
-        fetch(`${base}/api/chart/${encodeURIComponent(clean)}?range=6mo`, {
-          headers: authHeaders(),
-        }),
+      const [cardData, chartData] = await Promise.all([
+        client.analyze(clean),
+        client.chartBars(clean, '6mo').catch(() => ({ bars: [] as OhlcvBar[] })),
       ]);
-      if (!cardRes.ok) throw new Error(`HTTP ${cardRes.status}: ${await cardRes.text()}`);
-      const cardData: DecisionCard = await cardRes.json();
       setCard(cardData);
-      if (chartRes.ok) {
-        const chartData = await chartRes.json();
-        setBars(chartData.bars || []);
-      } else {
-        setBars([]);
-      }
+      setBars(chartData.bars || []);
       refreshData();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -145,12 +138,7 @@ export function App() {
     const parsedCost = newCost.trim() ? Number(newCost.trim()) : null;
     const avg_cost = parsedCost != null && Number.isFinite(parsedCost) && parsedCost > 0 ? parsedCost : null;
     try {
-      const res = await fetch(`${base}/api/watchlist`, {
-        method: 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify({ symbol: clean, note: newNote.trim(), avg_cost }),
-      });
-      if (!res.ok) throw new Error(await res.text());
+      await client.addWatchlist(clean, newNote.trim(), avg_cost);
       setNewSym('');
       setNewCost('');
       setNewNote('');
@@ -163,11 +151,7 @@ export function App() {
 
   async function removeWatchItem(sym: string) {
     try {
-      const res = await fetch(`${base}/api/watchlist/${encodeURIComponent(sym)}`, {
-        method: 'DELETE',
-        headers: authHeaders(),
-      });
-      if (!res.ok) throw new Error(await res.text());
+      await client.removeWatchlist(sym);
       showToast(t.watchlist.removedToast(sym));
       refreshData();
     } catch (e) {
@@ -177,8 +161,7 @@ export function App() {
 
   async function triggerFullScan() {
     try {
-      const res = await fetch(`${base}/api/scan`, { method: 'POST', headers: authHeaders() });
-      if (!res.ok) throw new Error(await res.text());
+      await client.triggerScan();
       showToast(t.watchlist.scanToast);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -187,9 +170,7 @@ export function App() {
 
   async function sendTestNotify() {
     try {
-      const res = await fetch(`${base}/api/notify/test`, { method: 'POST', headers: authHeaders() });
-      if (!res.ok) throw new Error(await res.text());
-      const data = await res.json();
+      const data = await client.testNotify();
       showToast(data.sent ? t.watchlist.testOk : t.watchlist.testFail);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -198,12 +179,7 @@ export function App() {
 
   async function runEvaluateOutcomes() {
     try {
-      const res = await fetch(`${base}/api/outcomes/evaluate`, {
-        method: 'POST',
-        headers: authHeaders(),
-      });
-      if (!res.ok) throw new Error(await res.text());
-      const summary: OutcomeSummary = await res.json();
+      const summary = await client.evaluateOutcomes();
       setOutcome(summary);
       showToast(t.history.evalToast(summary.evaluated_count));
       refreshData();
@@ -604,14 +580,16 @@ export function App() {
                     placeholder={t.watchlist.notePlaceholder}
                   />
                 </div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <button type="button" className="btn btn-tinted btn-sm" onClick={triggerFullScan}>
-                    {t.watchlist.scanBtn}
-                  </button>
-                  <button type="button" className="btn btn-tinted btn-sm" onClick={sendTestNotify}>
-                    {t.watchlist.testAlertBtn}
-                  </button>
-                </div>
+                {!client.isLocal && (
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button type="button" className="btn btn-tinted btn-sm" onClick={triggerFullScan}>
+                      {t.watchlist.scanBtn}
+                    </button>
+                    <button type="button" className="btn btn-tinted btn-sm" onClick={sendTestNotify}>
+                      {t.watchlist.testAlertBtn}
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="grouped-list">
@@ -708,11 +686,9 @@ export function App() {
                         setCard(r.card);
                         setSymbol(r.symbol);
                         setTab('radar');
-                        fetch(`${base}/api/chart/${encodeURIComponent(r.symbol)}?range=6mo`, {
-                          headers: authHeaders(),
-                        })
-                          .then((res) => (res.ok ? res.json() : null))
-                          .then((d) => d && setBars(d.bars || []))
+                        client
+                          .chartBars(r.symbol, '6mo')
+                          .then((d) => setBars(d.bars || []))
                           .catch(() => {});
                       }}
                     >
@@ -760,13 +736,13 @@ export function App() {
           {tab === 'settings' && (
             <SettingsPanel
               lang={lang}
+              runMode={runMode}
+              onChangeRunMode={handleChangeRunMode}
               themePref={themePref}
               onChangeTheme={setThemePref}
-              base={base}
               serverUrl={serverUrl}
               token={token}
               status={status}
-              authHeaders={authHeaders}
               onSaveConnection={saveConnection}
               onRefresh={refreshData}
               onTestNotify={sendTestNotify}

@@ -1,8 +1,6 @@
 mod notify;
 mod pwa;
 mod scheduler;
-mod settings;
-mod storage;
 
 use std::collections::HashMap;
 use std::env;
@@ -26,11 +24,13 @@ use tracing::info;
 
 use crate::notify::Notifier;
 use crate::scheduler::{spawn_intraday_price_watcher, spawn_us_scheduler};
-use crate::settings::{
+use radar_core::settings::{
     SettingFieldView, UpdateSettingsRequest, build_effective_settings, is_allowed_key,
     is_secret_key,
 };
-use crate::storage::{OutcomeSummary, RadarStore};
+use radar_core::storage::{
+    self, OutcomeSummary, ProviderUsageSummary, RadarStore,
+};
 
 pub struct RuntimeBundle {
     pub engine: Arc<RadarEngine>,
@@ -223,7 +223,7 @@ async fn test_notify(
 async fn get_usage(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<Vec<storage::ProviderUsageSummary>>, (StatusCode, String)> {
+) -> Result<Json<Vec<ProviderUsageSummary>>, (StatusCode, String)> {
     check_auth(&state, &headers)?;
     let usage = state
         .store

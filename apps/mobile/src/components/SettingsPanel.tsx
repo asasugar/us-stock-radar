@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createRadarClient, isTauriRuntime, type RunMode } from '../api';
 import { COPY, type Lang } from '../i18n';
 import type { ThemePreference } from '../theme';
 import type { ConfigStatus, ProviderUsageSummary, SettingFieldView } from '../types';
@@ -61,13 +62,13 @@ const SECTIONS: SectionSpec[] = [
 
 interface Props {
   lang: Lang;
+  runMode: RunMode;
+  onChangeRunMode: (next: RunMode) => void;
   themePref: ThemePreference;
   onChangeTheme: (next: ThemePreference) => void;
-  base: string;
   serverUrl: string;
   token: string;
   status: ConfigStatus | null;
-  authHeaders: () => Record<string, string>;
   onSaveConnection: (nextUrl: string, nextToken: string) => void;
   onRefresh: () => void;
   onTestNotify: () => void;
@@ -77,13 +78,13 @@ interface Props {
 
 export function SettingsPanel({
   lang,
+  runMode,
+  onChangeRunMode,
   themePref,
   onChangeTheme,
-  base,
   serverUrl,
   token,
   status,
-  authHeaders,
   onSaveConnection,
   onRefresh,
   onTestNotify,
@@ -92,6 +93,7 @@ export function SettingsPanel({
 }: Props) {
   const t = COPY[lang].settings;
   const tt = COPY[lang].theme;
+  const tauriAvailable = isTauriRuntime();
   const [localUrl, setLocalUrl] = useState(serverUrl);
   const [localToken, setLocalToken] = useState(token);
   const [fields, setFields] = useState<Record<string, SettingFieldView>>({});
@@ -100,15 +102,15 @@ export function SettingsPanel({
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(false);
 
+  const client = createRadarClient({ mode: runMode, serverUrl, token });
+
   async function loadServerSettings() {
     setLoading(true);
     try {
-      const [res, usageRes] = await Promise.all([
-        fetch(`${base}/api/settings`, { headers: authHeaders() }),
-        fetch(`${base}/api/usage`, { headers: authHeaders() }),
+      const [list, usageList] = await Promise.all([
+        client.getSettings(),
+        client.getUsage().catch(() => [] as ProviderUsageSummary[]),
       ]);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const list: SettingFieldView[] = await res.json();
       const map: Record<string, SettingFieldView> = {};
       const nextDraft: Record<string, string> = {};
       for (const f of list) {
@@ -117,7 +119,7 @@ export function SettingsPanel({
       }
       setFields(map);
       setDraft(nextDraft);
-      if (usageRes.ok) setUsage(await usageRes.json());
+      setUsage(usageList);
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -128,7 +130,7 @@ export function SettingsPanel({
   useEffect(() => {
     loadServerSettings();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, token]);
+  }, [runMode, serverUrl, token]);
 
   async function saveServerSettings() {
     setSaving(true);
@@ -142,13 +144,7 @@ export function SettingsPanel({
           values[k] = trimmed;
         }
       }
-      const res = await fetch(`${base}/api/settings`, {
-        method: 'PUT',
-        headers: authHeaders(),
-        body: JSON.stringify({ values, clear_keys: [] }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
-      const updated: SettingFieldView[] = await res.json();
+      const updated = await client.updateSettings(values, []);
       const map: Record<string, SettingFieldView> = {};
       const nextDraft: Record<string, string> = {};
       for (const f of updated) {
@@ -173,12 +169,7 @@ export function SettingsPanel({
 
   async function clearSecret(key: string) {
     try {
-      const res = await fetch(`${base}/api/settings`, {
-        method: 'PUT',
-        headers: authHeaders(),
-        body: JSON.stringify({ values: {}, clear_keys: [key] }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await client.updateSettings({}, [key]);
       await loadServerSettings();
       onRefresh();
       onToast(t.clearedToast(key));
@@ -195,6 +186,40 @@ export function SettingsPanel({
 
   return (
     <div>
+      {/* Storage & Run Mode Segmented Control */}
+      <div className="section-header">{t.modeSection}</div>
+      <div className="apple-card" style={{ marginBottom: 22 }}>
+        <div className="segmented" role="radiogroup" aria-label={t.modeSection} style={{ marginBottom: 10 }}>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={runMode === 'local'}
+            disabled={!tauriAvailable}
+            className={`segment-item${runMode === 'local' ? ' selected' : ''}`}
+            style={{ opacity: tauriAvailable ? 1 : 0.45 }}
+            onClick={() => tauriAvailable && onChangeRunMode('local')}
+          >
+            {t.modeLocal}
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={runMode === 'vps'}
+            className={`segment-item${runMode === 'vps' ? ' selected' : ''}`}
+            onClick={() => onChangeRunMode('vps')}
+          >
+            {t.modeVps}
+          </button>
+        </div>
+        <div className="sub-caption">
+          {!tauriAvailable
+            ? t.modeLocalRequiresApp
+            : runMode === 'local'
+              ? t.modeLocalHint
+              : t.modeVpsHint}
+        </div>
+      </div>
+
       {/* Appearance Segmented Control */}
       <div className="section-header">{tt.section}</div>
       <div className="apple-card" style={{ marginBottom: 22 }}>
@@ -271,42 +296,46 @@ export function SettingsPanel({
         </>
       )}
 
-      {/* Device Connection */}
-      <div className="section-header">{t.connTitle}</div>
-      <div className="apple-card" style={{ marginBottom: 22 }}>
-        <div className="sub-caption" style={{ marginBottom: 10 }}>
-          {t.connHint}
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <input
-            className="apple-input"
-            value={localUrl}
-            onChange={(e) => setLocalUrl(e.target.value)}
-            placeholder={t.urlPlaceholder}
-          />
-          <input
-            className="apple-input"
-            type="password"
-            value={localToken}
-            onChange={(e) => setLocalToken(e.target.value)}
-            placeholder={t.tokenPlaceholder}
-          />
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-tinted btn-sm"
-              onClick={() => onSaveConnection(localUrl, localToken)}
-            >
-              {t.applyConn}
-            </button>
-            {status && (
-              <div className="sub-caption">
-                LLM {status.llm_enabled ? '✓' : '—'} · Finnhub {status.finnhub_enabled ? '✓' : '—'} · TG {status.telegram_enabled ? '✓' : '—'} · Discord {status.discord_enabled ? '✓' : '—'}
+      {/* Device Connection (Remote VPS mode only) */}
+      {runMode === 'vps' && (
+        <>
+          <div className="section-header">{t.connTitle}</div>
+          <div className="apple-card" style={{ marginBottom: 22 }}>
+            <div className="sub-caption" style={{ marginBottom: 10 }}>
+              {t.connHint}
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <input
+                className="apple-input"
+                value={localUrl}
+                onChange={(e) => setLocalUrl(e.target.value)}
+                placeholder={t.urlPlaceholder}
+              />
+              <input
+                className="apple-input"
+                type="password"
+                value={localToken}
+                onChange={(e) => setLocalToken(e.target.value)}
+                placeholder={t.tokenPlaceholder}
+              />
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-tinted btn-sm"
+                  onClick={() => onSaveConnection(localUrl, localToken)}
+                >
+                  {t.applyConn}
+                </button>
+                {status && (
+                  <div className="sub-caption">
+                    LLM {status.llm_enabled ? '✓' : '—'} · Finnhub {status.finnhub_enabled ? '✓' : '—'} · TG {status.telegram_enabled ? '✓' : '—'} · Discord {status.discord_enabled ? '✓' : '—'}
+                  </div>
+                )}
               </div>
-            )}
+            </div>
           </div>
-        </div>
-      </div>
+        </>
+      )}
 
       {/* Server Settings Grouped Sections */}
       {loading && Object.keys(fields).length === 0 ? (

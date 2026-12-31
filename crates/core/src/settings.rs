@@ -1,10 +1,16 @@
 use std::collections::HashMap;
 use std::env;
 
-use radar_core::DecisionConfig;
 use serde::{Deserialize, Serialize};
 
-use crate::notify::NotifierConfig;
+use crate::decision::DecisionConfig;
+
+#[derive(Debug, Clone)]
+pub struct NotifierConfig {
+    pub telegram_bot_token: Option<String>,
+    pub telegram_chat_id: Option<String>,
+    pub discord_webhook_url: Option<String>,
+}
 
 pub const ALLOWED_SETTING_KEYS: &[&str] = &[
     "OPENAI_API_KEY",
@@ -94,7 +100,11 @@ fn resolve_raw(
     key: &str,
     default: Option<&str>,
 ) -> (Option<String>, &'static str) {
-    if let Some(v) = db.get(key).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+    if let Some(v) = db
+        .get(key)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
         return (Some(v), "db");
     }
     if let Ok(v) = env::var(key) {
@@ -134,10 +144,14 @@ pub fn build_effective_settings(db: &HashMap<String, String>) -> EffectiveSettin
             .unwrap_or(fallback)
     };
     let get_i64 = |k: &str, fallback: i64| {
-        get(k).and_then(|v| v.parse::<i64>().ok()).unwrap_or(fallback)
+        get(k)
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(fallback)
     };
     let get_u64 = |k: &str, fallback: u64| {
-        get(k).and_then(|v| v.parse::<u64>().ok()).unwrap_or(fallback)
+        get(k)
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(fallback)
     };
 
     let decision = DecisionConfig {

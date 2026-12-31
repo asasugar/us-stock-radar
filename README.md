@@ -36,6 +36,7 @@
 | **Zero-Token Intraday Watcher** | Polls spot prices during US trading hours (`08:00–17:30 ET`) with **zero LLM cost** and pushes Telegram / Discord alerts the moment price hits your Entry Zone, Stop-Loss, or Target |
 | **Apple HIG Cross-Platform UI** | Built with **Bun + Vite 8 + TypeScript 7 + React 19 + TradingView Lightweight Charts 5 + Tauri 2**. Follows system Light/Dark mode, supports `EN / 中文`, and ships as Web/PWA, macOS, Windows, Linux, Android APK, and iOS |
 | **Live Mobile Settings** | Edit LLM keys, data sources, discipline thresholds, scan times, and alert channels right from your phone — persisted in SQLite with **masked secrets** and **zero-restart hot reload** |
+| **Dual Storage Modes** | Switch seamlessly in **Settings**: **Local (On-Device)** runs the Rust engine + local SQLite inside the Tauri app with **zero server needed**; **Remote VPS** connects to `radar-server` for 24/7 scans, alerts & multi-device sync |
 | **Outcome Tracking** | Evaluates historical `BUY` calls against live prices (`HIT_TARGET` / `HIT_STOP` / `OPEN`) to measure real win rate |
 | **Ultra-Low Footprint** | Single Rust release binary (`LTO + strip`), running 24/7 on a **256MB–512MB VPS** (~20–50MB RAM) |
 

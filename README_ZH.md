@@ -36,6 +36,7 @@
 | **盘中零 Token 到价监控** | 美东交易时段（`08:00–17:30 ET`）定时核对现价（**0 LLM 费用**），股价一跌入入场带、跌破止损位或突破目标位立刻推送 Telegram / Discord |
 | **Apple HIG 全平台客户端** | **Bun + Vite 8 + TypeScript 7 + React 19 + TradingView Lightweight Charts 5 + Tauri 2**，支持跟随系统/亮暗双主题、中英文切换，覆盖 Web/PWA、macOS、Windows、Linux、Android APK 与 iOS |
 | **手机端在线改配与热生效** | 无需 SSH 改 `.env` 或重启容器，直接在手机「设置」页管理全部 Key、交易纪律与推送参数（SQLite 持久化、密钥脱敏、保存即热重载） |
+| **双运行模式（VPS / 纯本地）** | 在「设置」一键切换：**本地单机模式**在 Tauri 原生 App 内直接运行 Rust 引擎 + 本机 SQLite（**零服务器**）；**远端 VPS 模式**连接 `radar-server` 开启 24/7 定时扫描、推送与多端同步 |
 | **历史胜率回填复盘** | 一键核验历史 `BUY` 信号是否命中目标位或止损位（`HIT_TARGET` / `HIT_STOP` / `OPEN`），直观评估策略真实胜率 |
 | **极致低资源常驻** | Rust Release 单二进制（`LTO + strip`），**256MB–512MB 轻量 VPS** 即可 24/7 稳定运行（常驻内存约 20–50MB） |
 

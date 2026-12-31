@@ -1,9 +1,26 @@
-/target
+# Rust build artifacts (root workspace + apps/mobile/src-tauri)
+target/
 Cargo.lock
-.env
-*.db
-*.sqlite
-*.sqlite3
-.DS_Store
+
+# Tauri generated mobile/schema artifacts
+apps/mobile/src-tauri/gen/
+
+# Frontend / Bun
 node_modules/
 dist/
+
+# Secrets & local runtime data
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

@@ -9,7 +9,7 @@ use tracing::{info, warn};
 
 use crate::RuntimeBundle;
 use crate::notify::Notifier;
-use crate::storage::RadarStore;
+use radar_core::storage::RadarStore;
 
 pub fn spawn_us_scheduler(runtime: Arc<RwLock<RuntimeBundle>>, store: Arc<RadarStore>) {
     tokio::spawn(async move {

@@ -2,15 +2,9 @@ use anyhow::Result;
 use chrono::Utc;
 use chrono_tz::America::New_York;
 use radar_core::DecisionCard;
+use radar_core::settings::NotifierConfig;
 use reqwest::Client;
 use tracing::warn;
-
-#[derive(Debug, Clone)]
-pub struct NotifierConfig {
-    pub telegram_bot_token: Option<String>,
-    pub telegram_chat_id: Option<String>,
-    pub discord_webhook_url: Option<String>,
-}
 
 pub struct Notifier {
     client: Client,

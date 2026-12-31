@@ -4,6 +4,9 @@ members = [
     "crates/cli",
     "crates/server",
 ]
+exclude = [
+    "apps/mobile/src-tauri",
+]
 resolver = "2"
 
 [workspace.package]
