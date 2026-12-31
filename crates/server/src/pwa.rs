@@ -3,9 +3,13 @@ pub const MANIFEST_JSON: &str = r##"{
   "short_name": "US Radar",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b1120",
-  "theme_color": "#0b1120",
-  "description": "3-second US equity buy/sell decision radar"
+  "background_color": "#081C4A",
+  "theme_color": "#081C4A",
+  "description": "3-second US equity buy/sell decision radar",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
 }"##;
 
 pub const INDEX_HTML: &str = r##"<!doctype html>
