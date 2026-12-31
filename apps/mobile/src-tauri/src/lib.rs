@@ -10,7 +10,7 @@ use radar_core::settings::{
 use radar_core::storage::{
     DecisionRecord, OutcomeSummary, ProviderUsageSummary, RadarStore, WatchlistItem,
 };
-use radar_core::{DecisionCard, RadarEngine};
+use radar_core::{DecisionCard, RadarEngine, WatchlistRankItem};
 use tauri::{Manager, State};
 
 struct LocalRuntime {
@@ -184,6 +184,21 @@ async fn local_chart_bars(
 }
 
 #[tauri::command]
+async fn local_rank_watchlist(
+    state: State<'_, LocalState>,
+) -> Result<Vec<WatchlistRankItem>, String> {
+    let symbols: Vec<String> = state
+        .store
+        .list_watchlist()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|w| w.symbol)
+        .collect();
+    let engine = state.runtime.read().map_err(|e| e.to_string())?.engine.clone();
+    Ok(engine.rank_watchlist(&symbols).await)
+}
+
+#[tauri::command]
 async fn local_evaluate_outcomes(state: State<'_, LocalState>) -> Result<OutcomeSummary, String> {
     let engine = state.runtime.read().map_err(|e| e.to_string())?.engine.clone();
     let pending = state
@@ -264,6 +279,7 @@ pub fn run() {
             local_list_history,
             local_analyze_symbol,
             local_chart_bars,
+            local_rank_watchlist,
             local_evaluate_outcomes,
         ])
         .run(tauri::generate_context!())

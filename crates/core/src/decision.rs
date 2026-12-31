@@ -8,17 +8,19 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::events::fetch_event_guardrails;
+use crate::events::{detect_upcoming_macro_events, fetch_event_guardrails};
 use crate::indicators::{
     analyze_technicals, build_position_context, build_trade_plan, run_rule_backtest,
 };
 use crate::market::{
-    fetch_us_daily_bars, fetch_us_fundamentals, fetch_us_market_regime, fetch_us_options_sentiment,
+    fetch_us_analyst_consensus, fetch_us_daily_bars, fetch_us_fundamentals,
+    fetch_us_market_regime, fetch_us_options_sentiment, fetch_us_sector_context,
 };
 use crate::models::{
-    DecisionAction, DecisionCard, EventGuardrails, FundamentalsSnapshot, LlmVerdict, MarketRegime,
-    MarketTrend, OptionsSentiment, PositionContext, ProviderCallMetric, RuleBacktestStats,
-    TechnicalSnapshot, TradePlan,
+    AnalystConsensus, DecisionAction, DecisionCard, EventGuardrails, FundamentalsSnapshot,
+    LlmVerdict, MarketRegime, MarketTrend, OptionsSentiment, PositionContext, ProviderCallMetric,
+    RuleBacktestStats, SectorContext, StrategyVote, TechnicalSnapshot, TradePlan,
+    WatchlistRankItem,
 };
 use crate::telemetry::metric_from_response;
 
@@ -110,8 +112,8 @@ impl RadarEngine {
         let mut regime_warnings = Vec::new();
         let mut event_warnings = Vec::new();
 
-        // Parallel fetch: 2y daily bars (for weekly EMA & 2y rule backtest) + regime + events + fundamentals
-        let (stock_res, regime_tuple, events, (fundamentals, finnhub_metric)) = tokio::join!(
+        // Parallel fetch: 2y daily bars (for weekly EMA & 2y rule backtest) + regime + events + fundamentals + analyst consensus
+        let (stock_res, regime_tuple, events, (fundamentals, finnhub_metric), analyst_consensus) = tokio::join!(
             fetch_us_daily_bars(&self.client, &clean, "2y"),
             fetch_us_market_regime(
                 &self.client,
@@ -127,6 +129,11 @@ impl RadarEngine {
                 &mut event_warnings,
             ),
             fetch_us_fundamentals(
+                &self.client,
+                &clean,
+                self.config.finnhub_api_key.as_deref(),
+            ),
+            fetch_us_analyst_consensus(
                 &self.client,
                 &clean,
                 self.config.finnhub_api_key.as_deref(),
@@ -164,8 +171,16 @@ impl RadarEngine {
         let (quote, bars) = stock_res?;
         let (regime, spy_bars, qqq_bars) = regime_tuple;
 
-        // Fail-open near-term options sentiment (Put/Call ratio, ATM IV, Implied Move)
-        let options = fetch_us_options_sentiment(&self.client, &clean, quote.price).await;
+        // Fail-open near-term options sentiment & US sector ETF relative strength
+        let (options, sector) = tokio::join!(
+            fetch_us_options_sentiment(&self.client, &clean, quote.price),
+            fetch_us_sector_context(
+                &self.client,
+                &clean,
+                &bars,
+                self.config.finnhub_api_key.as_deref(),
+            ),
+        );
 
         let technical = analyze_technicals(
             &bars,
@@ -184,6 +199,16 @@ impl RadarEngine {
         let position = avg_cost
             .filter(|&c| c > 0.0 && c.is_finite())
             .map(|c| build_position_context(c, shares, quote.price, &technical, &trade_plan));
+        let strategy_votes = build_strategy_votes(
+            &regime,
+            &technical,
+            &trade_plan,
+            &events,
+            fundamentals.as_ref(),
+            options.as_ref(),
+            sector.as_ref(),
+            analyst_consensus.as_ref(),
+        );
 
         let (base_action, base_conf, mut bull_points, mut bear_points, base_one_liner) =
             deterministic_verdict(&regime, &technical, &trade_plan, &events, position.as_ref());
@@ -203,6 +228,9 @@ impl RadarEngine {
                         position.as_ref(),
                         options.as_ref(),
                         fundamentals.as_ref(),
+                        sector.as_ref(),
+                        analyst_consensus.as_ref(),
+                        &strategy_votes,
                         backtest.as_ref(),
                     )
                     .await
@@ -288,6 +316,9 @@ impl RadarEngine {
             position,
             options,
             fundamentals,
+            sector,
+            analyst_consensus,
+            strategy_votes,
             backtest,
             bull_points,
             bear_points,
@@ -297,6 +328,149 @@ impl RadarEngine {
             data_warnings: warnings,
             run_digest,
         })
+    }
+
+    /// Zero-token parallel scan of watchlist tickers ranked by actionable opportunity.
+    pub async fn rank_watchlist(&self, symbols: &[String]) -> Vec<WatchlistRankItem> {
+        let unique: Vec<String> = {
+            let mut seen = std::collections::HashSet::new();
+            symbols
+                .iter()
+                .map(|s| s.trim().to_uppercase())
+                .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+                .collect()
+        };
+        if unique.is_empty() {
+            return Vec::new();
+        }
+
+        let mut regime_warnings = Vec::new();
+        let (regime, spy_bars, qqq_bars) = fetch_us_market_regime(
+            &self.client,
+            self.config.high_vix_threshold,
+            &mut regime_warnings,
+        )
+        .await;
+        let macro_events = detect_upcoming_macro_events(Utc::now().date_naive());
+        let macro_alert = !macro_events.is_empty();
+
+        let regime = std::sync::Arc::new(regime);
+        let spy_bars = std::sync::Arc::new(spy_bars);
+        let qqq_bars = std::sync::Arc::new(qqq_bars);
+        let macro_events = std::sync::Arc::new(macro_events);
+
+        let mut join_set = tokio::task::JoinSet::new();
+        for sym in unique {
+            let client = self.client.clone();
+            let cfg = self.config.clone();
+            let regime = regime.clone();
+            let spy_bars = spy_bars.clone();
+            let qqq_bars = qqq_bars.clone();
+            let macro_events = macro_events.clone();
+
+            join_set.spawn(async move {
+                let (quote, bars) = fetch_us_daily_bars(&client, &sym, "1y").await.ok()?;
+                let tech = analyze_technicals(
+                    &bars,
+                    quote.price,
+                    cfg.max_bias_ema20_pct,
+                    spy_bars.as_deref(),
+                    qqq_bars.as_deref(),
+                )
+                .ok()?;
+                let plan = build_trade_plan(&tech, quote.price, cfg.min_risk_reward);
+
+                let mut flags = Vec::new();
+                if macro_alert {
+                    flags.push("MACRO_48H".to_string());
+                }
+                if tech.overextended {
+                    flags.push("OVEREXTENDED".to_string());
+                }
+                if !plan.rr_pass {
+                    flags.push("LOW_RR".to_string());
+                }
+                if tech.weekly_trend == MarketTrend::Bearish {
+                    flags.push("WEEKLY_BEAR".to_string());
+                }
+                if regime.high_vix {
+                    flags.push("HIGH_VIX".to_string());
+                }
+
+                let events = EventGuardrails {
+                    next_earnings_date: None,
+                    days_to_earnings: None,
+                    earnings_lock: false,
+                    macro_events: (*macro_events).clone(),
+                    macro_alert,
+                    recent_sec_filings: Vec::new(),
+                    filing_alert: false,
+                    insider_buy_detected: false,
+                    insider_sell_detected: false,
+                    recent_news: Vec::new(),
+                    flags: flags.clone(),
+                };
+
+                let (base_action, _, _, _, one_liner) =
+                    deterministic_verdict(&regime, &tech, &plan, &events, None);
+                let (action, _) =
+                    apply_risk_override(base_action, &regime, &tech, &plan, &events, &cfg);
+
+                let distance_to_entry_pct = if quote.price >= plan.entry_low
+                    && quote.price <= plan.entry_high
+                {
+                    0.0
+                } else if quote.price > plan.entry_high && plan.entry_high > 0.0 {
+                    (((quote.price - plan.entry_high) / plan.entry_high) * 10000.0).round() / 100.0
+                } else if plan.entry_low > 0.0 {
+                    -(((plan.entry_low - quote.price) / plan.entry_low) * 10000.0).round() / 100.0
+                } else {
+                    0.0
+                };
+
+                Some(WatchlistRankItem {
+                    symbol: sym,
+                    price: quote.price,
+                    change_pct: quote.change_pct,
+                    action,
+                    technical_score: tech.technical_score,
+                    risk_reward: plan.risk_reward,
+                    distance_to_entry_pct,
+                    rs_vs_spy_20d_pct: tech.rs_vs_spy_20d_pct,
+                    weekly_trend: tech.weekly_trend,
+                    one_liner,
+                    guardrail_flags: flags,
+                })
+            });
+        }
+
+        let mut results = Vec::new();
+        while let Some(res) = join_set.join_next().await {
+            if let Ok(Some(item)) = res {
+                results.push(item);
+            }
+        }
+
+        let action_rank = |a: DecisionAction| match a {
+            DecisionAction::Buy => 0u8,
+            DecisionAction::WaitPullback => 1u8,
+            DecisionAction::Avoid => 2u8,
+            DecisionAction::SellReduce => 3u8,
+        };
+
+        results.sort_by(|a, b| {
+            action_rank(a.action)
+                .cmp(&action_rank(b.action))
+                .then_with(|| b.technical_score.cmp(&a.technical_score))
+                .then_with(|| {
+                    b.risk_reward
+                        .partial_cmp(&a.risk_reward)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .then_with(|| a.symbol.cmp(&b.symbol))
+        });
+
+        results
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -312,6 +486,9 @@ impl RadarEngine {
         position: Option<&PositionContext>,
         options: Option<&OptionsSentiment>,
         fundamentals: Option<&FundamentalsSnapshot>,
+        sector: Option<&SectorContext>,
+        analyst_consensus: Option<&AnalystConsensus>,
+        strategy_votes: &[StrategyVote],
         backtest: Option<&RuleBacktestStats>,
     ) -> Result<(LlmVerdict, ProviderCallMetric)> {
         let prompt_payload = serde_json::json!({
@@ -324,6 +501,9 @@ impl RadarEngine {
             "existing_position": position,
             "options_sentiment": options,
             "fundamentals": fundamentals,
+            "sector_context": sector,
+            "analyst_consensus": analyst_consensus,
+            "committee_strategy_votes": strategy_votes,
             "historical_rule_backtest": backtest,
         });
 
@@ -635,6 +815,217 @@ pub fn apply_risk_override(
     (action, reasons)
 }
 
+/// Deterministic 4-perspective investment committee votes (zero extra LLM tokens).
+#[allow(clippy::too_many_arguments)]
+pub fn build_strategy_votes(
+    regime: &MarketRegime,
+    tech: &TechnicalSnapshot,
+    plan: &TradePlan,
+    events: &EventGuardrails,
+    fundamentals: Option<&FundamentalsSnapshot>,
+    options: Option<&OptionsSentiment>,
+    sector: Option<&SectorContext>,
+    analyst_consensus: Option<&AnalystConsensus>,
+) -> Vec<StrategyVote> {
+    // 1. Trend Momentum
+    let (trend_stance, trend_reason) = if tech.bullish_structure
+        && tech.weekly_trend != MarketTrend::Bearish
+        && (tech.macd_bullish || tech.rs_vs_spy_20d_pct.unwrap_or(0.0) >= 0.0)
+    {
+        let rs_txt = tech
+            .rs_vs_spy_20d_pct
+            .map(|v| format!(", RS20 {v:+.1}%"))
+            .unwrap_or_default();
+        (
+            "BULLISH",
+            format!("Daily/Weekly aligned above EMA50{rs_txt}"),
+        )
+    } else if !tech.bullish_structure || tech.weekly_trend == MarketTrend::Bearish {
+        (
+            "BEARISH",
+            format!(
+                "Weak structure (Weekly {:?}, EMA20 ${:.2} vs EMA50 ${:.2})",
+                tech.weekly_trend, tech.ema20, tech.ema50
+            ),
+        )
+    } else {
+        (
+            "NEUTRAL",
+            "Constructive structure but momentum cooling".to_string(),
+        )
+    };
+
+    // 2. Swing Entry Discipline
+    let (entry_stance, entry_reason) =
+        if plan.rr_pass && !tech.overextended && tech.rsi14 <= 68.0 {
+            (
+                "BULLISH",
+                format!(
+                    "Clean R:R {:.2}:1, EMA20 bias {:+.1}%",
+                    plan.risk_reward, tech.bias_ema20_pct
+                ),
+            )
+        } else if tech.overextended
+            || plan.risk_reward < 1.2
+            || tech.volume_price_signal == "DISTRIBUTION"
+        {
+            (
+                "BEARISH",
+                format!(
+                    "Poor entry timing (bias {:+.1}%, R:R {:.2}:1, RSI {:.0})",
+                    tech.bias_ema20_pct, plan.risk_reward, tech.rsi14
+                ),
+            )
+        } else {
+            (
+                "NEUTRAL",
+                format!("Wait for pullback (R:R {:.2}:1)", plan.risk_reward),
+            )
+        };
+
+    // 3. Fundamentals & Insider / Wall Street Consensus
+    let mut fund_score: i32 = 0;
+    let mut fund_notes = Vec::new();
+    if let Some(f) = fundamentals {
+        if let Some(rev) = f.revenue_growth_yoy_pct {
+            if rev >= 10.0 {
+                fund_score += 1;
+                fund_notes.push(format!("Rev {rev:+.0}%"));
+            } else if rev < 0.0 {
+                fund_score -= 1;
+                fund_notes.push(format!("Rev {rev:+.0}%"));
+            }
+        }
+        if let Some(pe) = f.forward_pe.or(f.trailing_pe) {
+            if pe < 0.0 {
+                fund_score -= 1;
+                fund_notes.push("Neg PE".to_string());
+            } else if pe > 60.0 {
+                fund_score -= 1;
+                fund_notes.push(format!("PE {pe:.0}x"));
+            }
+        }
+    }
+    if events.insider_buy_detected {
+        fund_score += 1;
+        fund_notes.push("Insider Buy".to_string());
+    }
+    if events.insider_sell_detected {
+        fund_score -= 1;
+        fund_notes.push("Insider Sell".to_string());
+    }
+    if let Some(a) = analyst_consensus {
+        if a.buy_ratio_pct >= 70.0 {
+            fund_score += 1;
+            fund_notes.push(format!("Analysts {:.0}% Buy", a.buy_ratio_pct));
+        } else if a.buy_ratio_pct < 45.0 {
+            fund_score -= 1;
+            fund_notes.push(format!("Analysts {:.0}% Buy", a.buy_ratio_pct));
+        }
+    }
+    let (fund_stance, fund_reason) = if fund_score >= 1 {
+        (
+            "BULLISH",
+            if fund_notes.is_empty() {
+                "Supportive fundamental & street backdrop".to_string()
+            } else {
+                fund_notes.join(" · ")
+            },
+        )
+    } else if fund_score <= -1 {
+        (
+            "BEARISH",
+            if fund_notes.is_empty() {
+                "Valuation or insider headwinds".to_string()
+            } else {
+                fund_notes.join(" · ")
+            },
+        )
+    } else {
+        (
+            "NEUTRAL",
+            if fund_notes.is_empty() {
+                "Balanced fundamentals / no insider signal".to_string()
+            } else {
+                fund_notes.join(" · ")
+            },
+        )
+    };
+
+    // 4. Macro & Risk Guardrail
+    let sector_bearish = sector.is_some_and(|s| s.etf_trend == MarketTrend::Bearish);
+    let options_defensive = options
+        .and_then(|o| o.put_call_volume_ratio)
+        .is_some_and(|pc| pc >= 1.2);
+    let (risk_stance, risk_reason) = if events.earnings_lock
+        || regime.trend == MarketTrend::Bearish
+        || regime.high_vix
+    {
+        let mut r = Vec::new();
+        if events.earnings_lock {
+            r.push("Earnings lock");
+        }
+        if regime.trend == MarketTrend::Bearish {
+            r.push("SPY Bearish");
+        }
+        if regime.high_vix {
+            r.push("High VIX");
+        }
+        ("BEARISH", r.join(" + "))
+    } else if regime.trend == MarketTrend::Bullish
+        && !events.macro_alert
+        && !sector_bearish
+        && !options_defensive
+    {
+        let sec_txt = sector
+            .map(|s| format!(", {} {:?}", s.etf_symbol, s.etf_trend))
+            .unwrap_or_default();
+        ("BULLISH", format!("SPY Bullish, low VIX{sec_txt}"))
+    } else {
+        let mut r = Vec::new();
+        if events.macro_alert {
+            r.push("Macro 48h");
+        }
+        if sector_bearish {
+            r.push("Sector weak");
+        }
+        if options_defensive {
+            r.push("Defensive P/C");
+        }
+        (
+            "NEUTRAL",
+            if r.is_empty() {
+                format!("Market regime {:?}", regime.trend)
+            } else {
+                r.join(" · ")
+            },
+        )
+    };
+
+    vec![
+        StrategyVote {
+            strategy: "Trend Momentum".to_string(),
+            stance: trend_stance.to_string(),
+            reason: trend_reason,
+        },
+        StrategyVote {
+            strategy: "Swing Entry".to_string(),
+            stance: entry_stance.to_string(),
+            reason: entry_reason,
+        },
+        StrategyVote {
+            strategy: "Fundamentals".to_string(),
+            stance: fund_stance.to_string(),
+            reason: fund_reason,
+        },
+        StrategyVote {
+            strategy: "Macro & Risk".to_string(),
+            stance: risk_stance.to_string(),
+            reason: risk_reason,
+        },
+    ]
+}
+
 fn compute_run_digest(payload: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(payload.as_bytes());
@@ -729,5 +1120,11 @@ mod tests {
             apply_risk_override(DecisionAction::Buy, &regime, &tech, &plan, &events, &cfg);
         assert_eq!(final_action, DecisionAction::Avoid);
         assert!(!reasons.is_empty());
+
+        let votes = build_strategy_votes(&regime, &tech, &plan, &events, None, None, None, None);
+        assert_eq!(votes.len(), 4);
+        assert_eq!(votes[0].stance, "BULLISH");
+        assert_eq!(votes[1].stance, "BULLISH");
+        assert_eq!(votes[3].stance, "BEARISH");
     }
 }

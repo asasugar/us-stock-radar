@@ -7,6 +7,7 @@ import type {
   ProviderUsageSummary,
   SettingFieldView,
   WatchlistItem,
+  WatchlistRankItem,
 } from './types';
 
 export type RunMode = 'local' | 'vps';
@@ -145,6 +146,12 @@ export function createRadarClient(cfg: ApiClientConfig) {
       return useLocal
         ? tauriInvoke<OutcomeSummary>('local_evaluate_outcomes')
         : httpJson<OutcomeSummary>('/api/outcomes/evaluate', { method: 'POST' });
+    },
+
+    rankWatchlist(): Promise<WatchlistRankItem[]> {
+      return useLocal
+        ? tauriInvoke<WatchlistRankItem[]>('local_rank_watchlist')
+        : httpJson<WatchlistRankItem[]>('/api/radar/rank', { method: 'POST' });
     },
 
     triggerScan(): Promise<{ triggered: boolean }> {

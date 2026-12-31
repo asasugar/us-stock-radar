@@ -8,4 +8,4 @@ pub mod storage;
 pub mod telemetry;
 
 pub use decision::{DecisionConfig, RadarEngine};
-pub use models::{DecisionAction, DecisionCard, ProviderCallMetric};
+pub use models::{DecisionAction, DecisionCard, ProviderCallMetric, WatchlistRankItem};

@@ -3,10 +3,10 @@ use chrono::{DateTime, Utc};
 use reqwest::Client;
 use serde::Deserialize;
 
-use crate::indicators::compute_last_ema;
+use crate::indicators::{compute_last_ema, compute_relative_strength};
 use crate::models::{
-    FundamentalsSnapshot, MarketRegime, MarketTrend, OhlcvBar, OptionsSentiment,
-    ProviderCallMetric, QuoteSnapshot,
+    AnalystConsensus, FundamentalsSnapshot, MarketRegime, MarketTrend, OhlcvBar, OptionsSentiment,
+    ProviderCallMetric, QuoteSnapshot, SectorContext,
 };
 use crate::telemetry::metric_from_response;
 
@@ -494,4 +494,157 @@ pub async fn fetch_us_fundamentals(
         }),
         Some(metric),
     )
+}
+
+#[derive(Debug, Deserialize)]
+struct FinnhubProfileResp {
+    #[serde(rename = "finnhubIndustry")]
+    finnhub_industry: Option<String>,
+}
+
+fn map_sector_etf(symbol: &str, industry: Option<&str>) -> Option<(&'static str, &'static str)> {
+    // High-signal direct mappings for popular US stocks (works even without Finnhub key)
+    match symbol.trim().to_uppercase().as_str() {
+        "NVDA" | "AMD" | "AVGO" | "TSM" | "INTC" | "QCOM" | "MU" | "ASML" | "ARM" | "MRVL" => {
+            return Some(("Semiconductors", "SMH"));
+        }
+        "AAPL" | "MSFT" | "ORCL" | "CRM" | "ADBE" | "PLTR" | "NOW" | "PANW" | "CRWD" => {
+            return Some(("Technology", "XLK"));
+        }
+        "GOOGL" | "GOOG" | "META" | "NFLX" | "DIS" | "SPOT" => {
+            return Some(("Communication Services", "XLC"));
+        }
+        "AMZN" | "TSLA" | "HD" | "NKE" | "MCD" | "SBUX" | "BKNG" => {
+            return Some(("Consumer Discretionary", "XLY"));
+        }
+        "JPM" | "BAC" | "GS" | "MS" | "V" | "MA" | "BRK-B" | "COIN" => {
+            return Some(("Financials", "XLF"));
+        }
+        "LLY" | "UNH" | "JNJ" | "ABBV" | "MRK" | "PFE" | "TMO" => {
+            return Some(("Healthcare", "XLV"));
+        }
+        "XOM" | "CVX" | "COP" | "SLB" | "OXY" => {
+            return Some(("Energy", "XLE"));
+        }
+        "CAT" | "GE" | "BA" | "LMT" | "RTX" | "UPS" | "DE" => {
+            return Some(("Industrials", "XLI"));
+        }
+        _ => {}
+    }
+
+    let ind = industry?.to_ascii_lowercase();
+    if ind.contains("semiconductor") {
+        Some(("Semiconductors", "SMH"))
+    } else if ind.contains("tech") || ind.contains("software") || ind.contains("electronic") {
+        Some(("Technology", "XLK"))
+    } else if ind.contains("bank") || ind.contains("financ") || ind.contains("insur") {
+        Some(("Financials", "XLF"))
+    } else if ind.contains("health") || ind.contains("pharma") || ind.contains("biotech") {
+        Some(("Healthcare", "XLV"))
+    } else if ind.contains("energy") || ind.contains("oil") || ind.contains("gas") {
+        Some(("Energy", "XLE"))
+    } else if ind.contains("media") || ind.contains("telecom") || ind.contains("communication") {
+        Some(("Communication Services", "XLC"))
+    } else if ind.contains("retail") || ind.contains("auto") || ind.contains("consumer") {
+        Some(("Consumer Discretionary", "XLY"))
+    } else if ind.contains("industrial") || ind.contains("aerospace") || ind.contains("machinery") {
+        Some(("Industrials", "XLI"))
+    } else {
+        None
+    }
+}
+
+/// Fail-open US sector ETF trend & 20d relative strength vs sector.
+pub async fn fetch_us_sector_context(
+    client: &Client,
+    symbol: &str,
+    stock_bars: &[OhlcvBar],
+    finnhub_api_key: Option<&str>,
+) -> Option<SectorContext> {
+    let mut mapped = map_sector_etf(symbol, None);
+
+    if mapped.is_none()
+        && let Some(key) = finnhub_api_key.filter(|k| !k.is_empty())
+    {
+        let clean = symbol.trim().to_uppercase();
+        let url = format!("https://finnhub.io/api/v1/stock/profile2?symbol={clean}&token={key}");
+        if let Ok(resp) = client.get(&url).send().await
+            && resp.status().is_success()
+            && let Ok(prof) = resp.json::<FinnhubProfileResp>().await
+        {
+            mapped = map_sector_etf(symbol, prof.finnhub_industry.as_deref());
+        }
+    }
+
+    let (sector_name, etf_symbol) = mapped?;
+    if etf_symbol.eq_ignore_ascii_case(symbol.trim()) {
+        return None;
+    }
+
+    let (etf_quote, etf_bars) = fetch_us_daily_bars(client, etf_symbol, "6mo").await.ok()?;
+    let closes: Vec<f64> = etf_bars.iter().map(|b| b.close).collect();
+    let e20 = compute_last_ema(&closes, 20);
+    let e50 = compute_last_ema(&closes, 50);
+    let etf_trend = match (e20, e50) {
+        (Some(a), Some(b)) if etf_quote.price > a && a >= b => MarketTrend::Bullish,
+        (Some(a), Some(b)) if etf_quote.price < a && etf_quote.price < b => MarketTrend::Bearish,
+        (Some(_), Some(_)) => MarketTrend::Neutral,
+        _ => MarketTrend::Unknown,
+    };
+    let rs_vs_sector_20d_pct = compute_relative_strength(stock_bars, &etf_bars, 20);
+
+    Some(SectorContext {
+        sector_name: sector_name.to_string(),
+        etf_symbol: etf_symbol.to_string(),
+        etf_trend,
+        rs_vs_sector_20d_pct,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct FinnhubRecEntry {
+    period: Option<String>,
+    #[serde(rename = "strongBuy")]
+    strong_buy: Option<i64>,
+    buy: Option<i64>,
+    hold: Option<i64>,
+    sell: Option<i64>,
+    #[serde(rename = "strongSell")]
+    strong_sell: Option<i64>,
+}
+
+/// Fail-open Wall Street analyst recommendation consensus via Finnhub `/stock/recommendation`.
+pub async fn fetch_us_analyst_consensus(
+    client: &Client,
+    symbol: &str,
+    finnhub_api_key: Option<&str>,
+) -> Option<AnalystConsensus> {
+    let key = finnhub_api_key.filter(|k| !k.is_empty())?;
+    let clean = symbol.trim().to_uppercase();
+    let url = format!("https://finnhub.io/api/v1/stock/recommendation?symbol={clean}&token={key}");
+    let resp = client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let items: Vec<FinnhubRecEntry> = resp.json().await.ok()?;
+    let latest = items.into_iter().next()?;
+    let sb = latest.strong_buy.unwrap_or(0);
+    let b = latest.buy.unwrap_or(0);
+    let h = latest.hold.unwrap_or(0);
+    let s = latest.sell.unwrap_or(0);
+    let ss = latest.strong_sell.unwrap_or(0);
+    let total = sb + b + h + s + ss;
+    if total <= 0 {
+        return None;
+    }
+    let buy_ratio_pct = round2(((sb + b) as f64 / total as f64) * 100.0);
+    Some(AnalystConsensus {
+        period: latest.period.unwrap_or_default(),
+        strong_buy: sb,
+        buy: b,
+        hold: h,
+        sell: s,
+        strong_sell: ss,
+        buy_ratio_pct,
+    })
 }

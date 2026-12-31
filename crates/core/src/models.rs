@@ -222,6 +222,48 @@ pub struct LlmVerdict {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SectorContext {
+    pub sector_name: String,
+    pub etf_symbol: String,
+    pub etf_trend: MarketTrend,
+    pub rs_vs_sector_20d_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalystConsensus {
+    pub period: String,
+    pub strong_buy: i64,
+    pub buy: i64,
+    pub hold: i64,
+    pub sell: i64,
+    pub strong_sell: i64,
+    pub buy_ratio_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StrategyVote {
+    pub strategy: String,
+    /// "BULLISH" | "NEUTRAL" | "BEARISH"
+    pub stance: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchlistRankItem {
+    pub symbol: String,
+    pub price: f64,
+    pub change_pct: f64,
+    pub action: DecisionAction,
+    pub technical_score: u8,
+    pub risk_reward: f64,
+    pub distance_to_entry_pct: f64,
+    pub rs_vs_spy_20d_pct: Option<f64>,
+    pub weekly_trend: MarketTrend,
+    pub one_liner: String,
+    pub guardrail_flags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderCallMetric {
     pub provider: String,
     pub ok: bool,
@@ -254,6 +296,12 @@ pub struct DecisionCard {
     pub options: Option<OptionsSentiment>,
     #[serde(default)]
     pub fundamentals: Option<FundamentalsSnapshot>,
+    #[serde(default)]
+    pub sector: Option<SectorContext>,
+    #[serde(default)]
+    pub analyst_consensus: Option<AnalystConsensus>,
+    #[serde(default)]
+    pub strategy_votes: Vec<StrategyVote>,
     #[serde(default)]
     pub backtest: Option<RuleBacktestStats>,
     pub bull_points: Vec<String>,

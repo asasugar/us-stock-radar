@@ -21,6 +21,7 @@ import type {
   OhlcvBar,
   OutcomeSummary,
   WatchlistItem,
+  WatchlistRankItem,
 } from './types';
 
 type TabKey = 'radar' | 'watchlist' | 'history' | 'settings';
@@ -64,6 +65,8 @@ export function App() {
   const [history, setHistory] = useState<DecisionRecord[]>([]);
   const [outcome, setOutcome] = useState<OutcomeSummary | null>(null);
   const [status, setStatus] = useState<ConfigStatus | null>(null);
+  const [ranked, setRanked] = useState<WatchlistRankItem[]>([]);
+  const [ranking, setRanking] = useState(false);
 
   const client = useMemo(
     () => createRadarClient({ mode: runMode, serverUrl, token }),
@@ -165,6 +168,19 @@ export function App() {
       showToast(t.watchlist.scanToast);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function runOpportunityRadar() {
+    setRanking(true);
+    setError(null);
+    try {
+      const items = await client.rankWatchlist();
+      setRanked(items);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRanking(false);
     }
   }
 
@@ -455,8 +471,82 @@ export function App() {
                     {t.regime}: {card.regime.summary}
                   </div>
 
-                  {(card.options || card.fundamentals || card.backtest) && (
+                  {card.strategy_votes && card.strategy_votes.length > 0 && (
+                    <div style={{ marginBottom: 12 }}>
+                      <div className="sub-caption" style={{ fontWeight: 600, marginBottom: 6 }}>
+                        {t.committeeTitle} (
+                        {card.strategy_votes.filter((v) => v.stance === 'BULLISH').length}/
+                        {card.strategy_votes.length} BULLISH)
+                      </div>
+                      <div className="metric-grid" style={{ marginBottom: 0 }}>
+                        {card.strategy_votes.map((v) => {
+                          const color =
+                            v.stance === 'BULLISH'
+                              ? 'var(--green-text)'
+                              : v.stance === 'BEARISH'
+                                ? 'var(--red-text)'
+                                : 'var(--orange-text)';
+                          return (
+                            <div key={v.strategy} className="metric-tile">
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: 6,
+                                  marginBottom: 2,
+                                }}
+                              >
+                                <span className="metric-label" style={{ marginBottom: 0 }}>
+                                  {v.strategy}
+                                </span>
+                                <span
+                                  style={{
+                                    fontSize: '0.6875rem',
+                                    fontWeight: 700,
+                                    color,
+                                  }}
+                                >
+                                  {v.stance}
+                                </span>
+                              </div>
+                              <div className="sub-caption" style={{ color: 'var(--label)', lineHeight: '1.15rem' }}>
+                                {v.reason}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {(card.sector || card.analyst_consensus || card.options || card.fundamentals || card.backtest) && (
                     <div className="metric-grid" style={{ gridTemplateColumns: '1fr', gap: 8, marginTop: 0 }}>
+                      {card.sector && (
+                        <div className="metric-tile">
+                          <div className="metric-label">
+                            {t.sectorTitle} · {card.sector.sector_name} ({card.sector.etf_symbol})
+                          </div>
+                          <div className="sub-caption tabular" style={{ color: 'var(--label)' }}>
+                            ETF Trend: {card.sector.etf_trend} · RS vs Sector (20d):{' '}
+                            {card.sector.rs_vs_sector_20d_pct != null
+                              ? `${card.sector.rs_vs_sector_20d_pct >= 0 ? '+' : ''}${card.sector.rs_vs_sector_20d_pct}%`
+                              : 'N/A'}
+                          </div>
+                        </div>
+                      )}
+                      {card.analyst_consensus && (
+                        <div className="metric-tile">
+                          <div className="metric-label">
+                            {t.analystsTitle} ({card.analyst_consensus.period || 'latest'})
+                          </div>
+                          <div className="sub-caption tabular" style={{ color: 'var(--label)' }}>
+                            {card.analyst_consensus.buy_ratio_pct.toFixed(0)}% Buy · SB {card.analyst_consensus.strong_buy} / B{' '}
+                            {card.analyst_consensus.buy} / H {card.analyst_consensus.hold} / S {card.analyst_consensus.sell} / SS{' '}
+                            {card.analyst_consensus.strong_sell}
+                          </div>
+                        </div>
+                      )}
                       {card.options && (
                         <div className="metric-tile">
                           <div className="metric-label">
@@ -580,17 +670,83 @@ export function App() {
                     placeholder={t.watchlist.notePlaceholder}
                   />
                 </div>
-                {!client.isLocal && (
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <button type="button" className="btn btn-tinted btn-sm" onClick={triggerFullScan}>
-                      {t.watchlist.scanBtn}
-                    </button>
-                    <button type="button" className="btn btn-tinted btn-sm" onClick={sendTestNotify}>
-                      {t.watchlist.testAlertBtn}
-                    </button>
-                  </div>
-                )}
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-prominent btn-sm"
+                    disabled={ranking}
+                    onClick={runOpportunityRadar}
+                  >
+                    {ranking ? t.watchlist.rankingBtn : t.watchlist.rankBtn}
+                  </button>
+                  {!client.isLocal && (
+                    <>
+                      <button type="button" className="btn btn-tinted btn-sm" onClick={triggerFullScan}>
+                        {t.watchlist.scanBtn}
+                      </button>
+                      <button type="button" className="btn btn-tinted btn-sm" onClick={sendTestNotify}>
+                        {t.watchlist.testAlertBtn}
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
+
+              {ranked.length > 0 && (
+                <div style={{ marginBottom: 14 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'baseline',
+                      marginBottom: 6,
+                      padding: '0 4px',
+                    }}
+                  >
+                    <strong style={{ fontSize: '0.9375rem' }}>{t.watchlist.rankTitle}</strong>
+                    <span className="sub-caption">{t.watchlist.rankTapHint}</span>
+                  </div>
+                  <div className="grouped-list">
+                    {ranked.map((item) => (
+                      <button
+                        key={item.symbol}
+                        type="button"
+                        className="list-row list-row-btn"
+                        style={{ flexDirection: 'column', alignItems: 'stretch', gap: 4 }}
+                        onClick={() => runAnalyze(item.symbol)}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                          <div className="tabular">
+                            <strong style={{ fontSize: '1rem' }}>{item.symbol}</strong>{' '}
+                            <span>${item.price.toFixed(2)}</span>{' '}
+                            <span
+                              style={{
+                                fontSize: '0.8125rem',
+                                fontWeight: 600,
+                                color: item.change_pct >= 0 ? 'var(--green-text)' : 'var(--red-text)',
+                              }}
+                            >
+                              {item.change_pct >= 0 ? '+' : ''}
+                              {item.change_pct.toFixed(2)}%
+                            </span>
+                          </div>
+                          <span className={pillClass(item.action)}>{t.actions[item.action]}</span>
+                        </div>
+                        <div className="sub-caption tabular">
+                          {t.techScore} {item.technical_score} · R:R {item.risk_reward}:1 ·{' '}
+                          {item.distance_to_entry_pct === 0
+                            ? t.watchlist.rankInZone
+                            : `${t.entryZone} ${item.distance_to_entry_pct > 0 ? '+' : ''}${item.distance_to_entry_pct}%`}{' '}
+                          · RS20{' '}
+                          {item.rs_vs_spy_20d_pct != null
+                            ? `${item.rs_vs_spy_20d_pct >= 0 ? '+' : ''}${item.rs_vs_spy_20d_pct}%`
+                            : 'N/A'}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="grouped-list">
                 {watchlist.length === 0 ? (

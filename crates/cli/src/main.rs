@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use radar_core::{DecisionCard, DecisionConfig, RadarEngine};
+use radar_core::{DecisionCard, DecisionConfig, RadarEngine, WatchlistRankItem};
 
 #[derive(Parser)]
 #[command(
@@ -30,6 +30,48 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Zero-token parallel watchlist opportunity radar (e.g. `radar rank NVDA AAPL MSFT TSLA`)
+    Rank {
+        /// US stock ticker symbols to rank
+        #[arg(required = true)]
+        symbols: Vec<String>,
+        /// Output raw JSON instead of ranked table
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn print_rank_table(items: &[WatchlistRankItem]) {
+    println!("==============================================================================");
+    println!("  US STOCK OPPORTUNITY RADAR (Zero-Token Parallel Scan)");
+    println!("------------------------------------------------------------------------------");
+    println!(
+        "  {:<6} {:>9} {:>8}  {:<13} {:>5} {:>6} {:>8} {:>8}",
+        "SYMBOL", "PRICE", "CHG%", "ACTION", "SCORE", "R:R", "TO_ENTRY", "RS20_SPY"
+    );
+    println!("------------------------------------------------------------------------------");
+    for it in items {
+        let entry_str = if it.distance_to_entry_pct == 0.0 {
+            "IN ZONE".to_string()
+        } else {
+            format!("{:+.1}%", it.distance_to_entry_pct)
+        };
+        let rs_str = it
+            .rs_vs_spy_20d_pct
+            .map_or("N/A".to_string(), |v| format!("{v:+.1}%"));
+        println!(
+            "  {:<6} {:>9.2} {:>+7.2}%  {:<13} {:>5} {:>5.2}x {:>8} {:>8}",
+            it.symbol,
+            it.price,
+            it.change_pct,
+            it.action.label(),
+            it.technical_score,
+            it.risk_reward,
+            entry_str,
+            rs_str
+        );
+    }
+    println!("==============================================================================\n");
 }
 
 fn print_card(card: &DecisionCard) {
@@ -151,6 +193,47 @@ fn print_card(card: &DecisionCard) {
             }
         );
     }
+    if let Some(sec) = &card.sector {
+        println!(
+            "  Sector: {} ({} {:?}) | RS vs Sector(20d): {}",
+            sec.sector_name,
+            sec.etf_symbol,
+            sec.etf_trend,
+            sec.rs_vs_sector_20d_pct
+                .map_or("N/A".into(), |v| format!("{v:+.2}%")),
+        );
+    }
+    if let Some(ac) = &card.analyst_consensus {
+        println!(
+            "  Wall St Analysts ({}): {:.0}% Buy (SB:{} B:{} H:{} S:{} SS:{})",
+            if ac.period.is_empty() {
+                "latest"
+            } else {
+                &ac.period
+            },
+            ac.buy_ratio_pct,
+            ac.strong_buy,
+            ac.buy,
+            ac.hold,
+            ac.sell,
+            ac.strong_sell,
+        );
+    }
+    if !card.strategy_votes.is_empty() {
+        let bull_cnt = card
+            .strategy_votes
+            .iter()
+            .filter(|v| v.stance == "BULLISH")
+            .count();
+        println!(
+            "  Committee Consensus ({}/{} Bullish):",
+            bull_cnt,
+            card.strategy_votes.len()
+        );
+        for v in &card.strategy_votes {
+            println!("    [{:<7}] {:<15} {}", v.stance, v.strategy, v.reason);
+        }
+    }
     if let Some(bt) = &card.backtest {
         println!("  2Y Rule Backtest: {}", bt.summary);
     }
@@ -222,6 +305,14 @@ async fn main() -> Result<()> {
                 } else {
                     print_card(&card);
                 }
+            }
+        }
+        Commands::Rank { symbols, json } => {
+            let items = engine.rank_watchlist(&symbols).await;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&items)?);
+            } else {
+                print_rank_table(&items);
             }
         }
     }

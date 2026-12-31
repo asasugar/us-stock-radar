@@ -399,6 +399,23 @@ async fn evaluate_outcomes(
     }))
 }
 
+async fn rank_watchlist(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<radar_core::WatchlistRankItem>>, (StatusCode, String)> {
+    check_auth(&state, &headers)?;
+    let symbols: Vec<String> = state
+        .store
+        .list_watchlist()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .into_iter()
+        .map(|w| w.symbol)
+        .collect();
+    let engine = state.runtime.read().unwrap().engine.clone();
+    let ranked = engine.rank_watchlist(&symbols).await;
+    Ok(Json(ranked))
+}
+
 #[derive(Serialize)]
 struct ScanResp {
     triggered: bool,
@@ -474,6 +491,7 @@ async fn main() -> Result<()> {
         .route("/api/watchlist/{symbol}", delete(remove_watchlist))
         .route("/api/history", get(list_history))
         .route("/api/outcomes/evaluate", post(evaluate_outcomes))
+        .route("/api/radar/rank", post(rank_watchlist))
         .route("/api/scan", post(trigger_scan))
         .with_state(state);
 

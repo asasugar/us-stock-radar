@@ -56,6 +56,43 @@ export interface RuleBacktestStats {
   summary: string;
 }
 
+export interface SectorContext {
+  sector_name: string;
+  etf_symbol: string;
+  etf_trend: string;
+  rs_vs_sector_20d_pct?: number | null;
+}
+
+export interface AnalystConsensus {
+  period: string;
+  strong_buy: number;
+  buy: number;
+  hold: number;
+  sell: number;
+  strong_sell: number;
+  buy_ratio_pct: number;
+}
+
+export interface StrategyVote {
+  strategy: string;
+  stance: 'BULLISH' | 'NEUTRAL' | 'BEARISH' | string;
+  reason: string;
+}
+
+export interface WatchlistRankItem {
+  symbol: string;
+  price: number;
+  change_pct: number;
+  action: DecisionAction;
+  technical_score: number;
+  risk_reward: number;
+  distance_to_entry_pct: number;
+  rs_vs_spy_20d_pct?: number | null;
+  weekly_trend: string;
+  one_liner: string;
+  guardrail_flags: string[];
+}
+
 export interface DecisionCard {
   symbol: string;
   market_time_et: string;
@@ -112,6 +149,9 @@ export interface DecisionCard {
   position?: PositionContext | null;
   options?: OptionsSentiment | null;
   fundamentals?: FundamentalsSnapshot | null;
+  sector?: SectorContext | null;
+  analyst_consensus?: AnalystConsensus | null;
+  strategy_votes?: StrategyVote[];
   backtest?: RuleBacktestStats | null;
   llm_model?: string | null;
   data_warnings?: string[];
