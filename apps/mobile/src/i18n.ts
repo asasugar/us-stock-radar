@@ -9,6 +9,13 @@ export function getInitialLang(): Lang {
 
 export const COPY = {
   en: {
+    theme: {
+      section: 'Appearance',
+      system: 'Auto',
+      light: 'Light',
+      dark: 'Dark',
+      toggleAria: 'Switch color appearance',
+    },
     subtitlePoll: (m: number) => (m > 0 ? `Intraday Poll ${m}m` : 'Intraday Poll Off'),
     statusBar: (llm: boolean, alerts: boolean) =>
       `LLM ${llm ? '🟢' : '⚪'} · Alerts ${alerts ? '🟢' : '⚪'}`,
@@ -161,6 +168,13 @@ export const COPY = {
     },
   },
   zh: {
+    theme: {
+      section: '外观主题',
+      system: '跟随系统',
+      light: '浅色',
+      dark: '深色',
+      toggleAria: '切换浅色或深色主题',
+    },
     subtitlePoll: (m: number) => (m > 0 ? `盘中轮询 ${m}m` : '盘中轮询已关'),
     statusBar: (llm: boolean, alerts: boolean) =>
       `LLM ${llm ? '🟢' : '⚪'} · 推送 ${alerts ? '🟢' : '⚪'}`,
@@ -200,7 +214,7 @@ export const COPY = {
       target: '目标位',
     },
     watchlist: {
-      symPlaceholder: '美股代码 (如 AMD)',
+      symPlaceholder: '美股代码，如 AMD',
       notePlaceholder: '备注（可选）',
       add: '添加',
       scanBtn: '立即全盘扫描并推送',

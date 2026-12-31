@@ -1,7 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
+import {
+  AutoThemeIcon,
+  MoonIcon,
+  OutcomesIcon,
+  RadarIcon,
+  SettingsIcon,
+  SunIcon,
+  WatchlistIcon,
+} from './components/Icons';
 import { KlineChart } from './components/KlineChart';
 import { SettingsPanel } from './components/SettingsPanel';
 import { COPY, getInitialLang, type Lang } from './i18n';
+import { useAppleTheme } from './theme';
 import type {
   ConfigStatus,
   DecisionAction,
@@ -14,16 +24,24 @@ import type {
 
 type TabKey = 'radar' | 'watchlist' | 'history' | 'settings';
 
-const ACTION_COLORS: Record<DecisionAction, string> = {
-  BUY: '#10b981',
-  WAIT_PULLBACK: '#f59e0b',
-  SELL_REDUCE: '#ef4444',
-  AVOID: '#ef4444',
-};
+function pillClass(action: DecisionAction): string {
+  switch (action) {
+    case 'BUY':
+      return 'status-pill pill-buy';
+    case 'WAIT_PULLBACK':
+      return 'status-pill pill-wait';
+    case 'SELL_REDUCE':
+      return 'status-pill pill-sell';
+    case 'AVOID':
+      return 'status-pill pill-avoid';
+  }
+}
 
 export function App() {
   const [lang, setLang] = useState<Lang>(getInitialLang);
   const t = COPY[lang];
+  const { preference: themePref, setPreference: setThemePref, resolved: resolvedTheme, cycleTheme } =
+    useAppleTheme();
 
   const [tab, setTab] = useState<TabKey>('radar');
   const [serverUrl, setServerUrl] = useState(() => localStorage.getItem('radar_server_url') || '');
@@ -74,13 +92,17 @@ export function App() {
       if (hRes.ok) setHistory(await hRes.json());
       if (sRes.ok) setStatus(await sRes.json());
     } catch {
-      // Offline or unconfigured VPS URL
+      // Offline or unconfigured remote VPS
     }
   }, [base, authHeaders]);
 
   useEffect(() => {
     refreshData();
   }, [refreshData]);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, [tab]);
 
   async function runAnalyze(target: string) {
     const clean = target.trim().toUpperCase();
@@ -196,364 +218,500 @@ export function App() {
     showToast(t.settings.connUpdated);
   }
 
-  const quickSymbols = watchlist.length > 0 ? watchlist.map((w) => w.symbol) : ['NVDA', 'AAPL', 'MSFT', 'TSLA', 'QQQ'];
+  const quickSymbols =
+    watchlist.length > 0 ? watchlist.map((w) => w.symbol) : ['NVDA', 'AAPL', 'MSFT', 'TSLA', 'QQQ'];
+
+  const navItems: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
+    { key: 'radar', label: t.tabs.radar, icon: <RadarIcon /> },
+    { key: 'watchlist', label: t.tabs.watchlist(watchlist.length), icon: <WatchlistIcon /> },
+    { key: 'history', label: t.tabs.history, icon: <OutcomesIcon /> },
+    { key: 'settings', label: t.tabs.settings, icon: <SettingsIcon /> },
+  ];
+
+  const pageTitle =
+    tab === 'radar'
+      ? t.tabs.radar
+      : tab === 'watchlist'
+        ? t.tabs.watchlist(watchlist.length)
+        : tab === 'history'
+          ? t.tabs.history
+          : t.tabs.settings;
+
+  const themeIcon =
+    themePref === 'system' ? (
+      <AutoThemeIcon />
+    ) : themePref === 'light' ? (
+      <SunIcon />
+    ) : (
+      <MoonIcon />
+    );
+
+  const themeShortLabel =
+    themePref === 'system'
+      ? t.theme.system
+      : themePref === 'light'
+        ? t.theme.light
+        : t.theme.dark;
 
   return (
-    <div style={{ maxWidth: 720, margin: '0 auto', padding: '14px 14px 60px', fontFamily: '-apple-system, BlinkMacSystemFont, sans-serif' }}>
-      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-        <div>
-          <h1 style={{ fontSize: 18, margin: 0 }}>US Stock Radar</h1>
-          {status && (
-            <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>
-              {status.market_time_et} · {t.subtitlePoll(status.intraday_poll_minutes)}
-            </div>
-          )}
+    <div className="app-shell">
+      {/* Desktop / Tablet Sidebar (>= 900px, Liquid Glass functional layer) */}
+      <aside className="sidebar glass" aria-label="Primary Navigation">
+        <div className="sidebar-brand">
+          <h1>US Stock Radar</h1>
+          {status && <div className="toolbar-sub" style={{ marginTop: 4 }}>{status.market_time_et}</div>}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {status && (
-            <div style={{ fontSize: 11, color: '#9ca3af' }}>
-              {t.statusBar(status.llm_enabled, status.telegram_enabled || status.discord_enabled)}
-            </div>
-          )}
+        {navItems.map((item) => (
           <button
-            onClick={toggleLang}
-            style={{
-              background: '#1f2937',
-              color: '#e5e7eb',
-              border: '1px solid #374151',
-              borderRadius: 8,
-              padding: '5px 9px',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
+            key={item.key}
+            type="button"
+            className={`sidebar-row${tab === item.key ? ' active' : ''}`}
+            aria-current={tab === item.key ? 'page' : undefined}
+            onClick={() => setTab(item.key)}
           >
-            {lang === 'en' ? '中文' : 'EN'}
-          </button>
-        </div>
-      </header>
-
-      <nav style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, marginBottom: 14, background: '#111827', padding: 4, borderRadius: 12, border: '1px solid #1f2937' }}>
-        {([
-          ['radar', t.tabs.radar],
-          ['watchlist', t.tabs.watchlist(watchlist.length)],
-          ['history', t.tabs.history],
-          ['settings', t.tabs.settings],
-        ] as Array<[TabKey, string]>).map(([k, label]) => (
-          <button
-            key={k}
-            onClick={() => setTab(k)}
-            style={{
-              background: tab === k ? '#2563eb' : 'transparent',
-              color: tab === k ? '#fff' : '#9ca3af',
-              border: 'none',
-              borderRadius: 9,
-              padding: '9px 4px',
-              fontSize: 13,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            {label}
+            {item.icon}
+            <span>{item.label}</span>
           </button>
         ))}
-      </nav>
+      </aside>
 
-      {toast && (
-        <div style={{ background: '#064e3b', border: '1px solid #059669', color: '#a7f3d0', borderRadius: 10, padding: '9px 12px', marginBottom: 10, fontSize: 13 }}>
-          {toast}
-        </div>
-      )}
-
-      {error && (
-        <div style={{ background: '#111827', border: '1px solid #7f1d1d', color: '#fca5a5', borderRadius: 10, padding: '10px 12px', marginBottom: 10, fontSize: 13 }}>
-          {error}
-        </div>
-      )}
-
-      {tab === 'radar' && (
-        <>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-            <input
-              value={symbol}
-              onChange={(e) => setSymbol(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && runAnalyze(symbol)}
-              placeholder={t.tickerPlaceholder}
-              style={{ flex: 1, padding: '11px 12px', borderRadius: 10, background: '#1f2937', border: '1px solid #374151', color: '#fff', fontSize: 15 }}
-            />
+      <div className="main-pane">
+        {/* Sticky Liquid Glass Toolbar */}
+        <header className="top-toolbar glass">
+          <div className="toolbar-meta">
+            <div className="toolbar-title">US Stock Radar</div>
+            {status && (
+              <div className="toolbar-sub tabular">
+                {status.market_time_et.replace(/:\d{2} /, ' ')} · {t.subtitlePoll(status.intraday_poll_minutes)}
+              </div>
+            )}
+          </div>
+          <div className="toolbar-actions">
             <button
-              disabled={loading}
-              onClick={() => runAnalyze(symbol)}
-              style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: 10, padding: '11px 16px', fontWeight: 600, opacity: loading ? 0.5 : 1 }}
+              type="button"
+              className="icon-pill-btn"
+              onClick={cycleTheme}
+              aria-label={t.theme.toggleAria}
+              title={themeShortLabel}
             >
-              {loading ? t.analyzing : t.analyze}
+              {themeIcon}
+              <span>{themeShortLabel}</span>
+            </button>
+            <button
+              type="button"
+              className="icon-pill-btn"
+              onClick={toggleLang}
+              aria-label="Toggle language"
+            >
+              {lang === 'en' ? '中文' : 'EN'}
             </button>
           </div>
+        </header>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
-            {quickSymbols.map((s) => (
-              <button
-                key={s}
-                onClick={() => runAnalyze(s)}
-                style={{ background: '#1e293b', color: '#e2e8f0', border: '1px solid #334155', borderRadius: 999, padding: '6px 12px', fontSize: 13, cursor: 'pointer' }}
-              >
-                {s}
-              </button>
-            ))}
-          </div>
+        <main className="content-col">
+          <h2 className="large-title">{pageTitle}</h2>
 
-          {card && (
-            <div style={{ background: '#111827', border: '1px solid #1f2937', borderRadius: 14, padding: 16 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                <div>
-                  <strong style={{ fontSize: 20 }}>{card.symbol}</strong>{' '}
-                  <span style={{ fontSize: 16 }}>${card.quote.price.toFixed(2)}</span>{' '}
-                  <span style={{ fontSize: 13, color: card.quote.change_pct >= 0 ? '#10b981' : '#ef4444' }}>
-                    ({card.quote.change_pct >= 0 ? '+' : ''}{card.quote.change_pct.toFixed(2)}%)
-                  </span>
-                </div>
-                <span style={{ color: ACTION_COLORS[card.action], fontWeight: 700, fontSize: 13 }}>
-                  {t.actions[card.action]}
-                </span>
-              </div>
+          {toast && (
+            <div className="callout-banner callout-success" role="status">
+              {toast}
+            </div>
+          )}
 
-              <p style={{ margin: '8px 0', fontSize: 14, lineHeight: 1.5 }}>{card.one_liner}</p>
-              <div style={{ fontSize: 12, color: '#9ca3af', marginBottom: 8 }}>
-                {t.confidence} {card.confidence}/100 · {t.techScore} {card.technical.technical_score}/100 · {card.llm_model || 'Deterministic'}
-              </div>
+          {error && (
+            <div className="callout-banner callout-danger" role="alert">
+              {error}
+            </div>
+          )}
 
-              {card.overridden_by_guardrail && (
-                <div style={{ background: 'rgba(245,158,11,0.12)', border: '1px solid rgba(245,158,11,0.35)', color: '#fbbf24', borderRadius: 8, padding: '8px 10px', fontSize: 12, marginBottom: 8 }}>
-                  {t.riskOverride}: {card.override_reasons.join('; ')}
-                </div>
-              )}
-
-              {card.events.flags.length > 0 && (
-                <div style={{ background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.35)', color: '#fca5a5', borderRadius: 8, padding: '8px 10px', fontSize: 12, marginBottom: 10 }}>
-                  {t.guardrails}: {card.events.flags.join(' | ')}
-                </div>
-              )}
-
-              {bars.length > 0 && (
-                <div style={{ marginBottom: 12 }}>
-                  <KlineChart
-                    bars={bars}
-                    lang={lang}
-                    entryLow={card.trade_plan.entry_low}
-                    entryHigh={card.trade_plan.entry_high}
-                    stopLoss={card.trade_plan.stop_loss}
-                    takeProfit={card.trade_plan.take_profit}
+          {tab === 'radar' && (
+            <>
+              <div className="apple-card" style={{ padding: 12, marginBottom: 12 }}>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    className="apple-input"
+                    value={symbol}
+                    onChange={(e) => setSymbol(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && runAnalyze(symbol)}
+                    placeholder={t.tickerPlaceholder}
                   />
-                </div>
-              )}
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8, marginBottom: 12 }}>
-                <div style={{ background: '#0f172a', borderRadius: 10, padding: 10 }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.entryZone}</div>
-                  <strong>${card.trade_plan.entry_low} ~ ${card.trade_plan.entry_high}</strong>
-                </div>
-                <div style={{ background: '#0f172a', borderRadius: 10, padding: 10 }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.riskReward}</div>
-                  <strong>{card.trade_plan.risk_reward}:1 {card.trade_plan.rr_pass ? '✅' : '⚠️'}</strong>
-                </div>
-                <div style={{ background: '#0f172a', borderRadius: 10, padding: 10 }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.stopLoss} (-{card.trade_plan.risk_pct}%)</div>
-                  <strong style={{ color: '#ef4444' }}>${card.trade_plan.stop_loss}</strong>
-                </div>
-                <div style={{ background: '#0f172a', borderRadius: 10, padding: 10 }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.target} (+{card.trade_plan.reward_pct}%)</div>
-                  <strong style={{ color: '#10b981' }}>${card.trade_plan.take_profit}</strong>
+                  <button
+                    type="button"
+                    className="btn btn-prominent"
+                    disabled={loading}
+                    onClick={() => runAnalyze(symbol)}
+                  >
+                    {loading ? t.analyzing : t.analyze}
+                  </button>
                 </div>
               </div>
 
-              <div style={{ fontSize: 12, color: '#9ca3af', marginBottom: 8 }}>
-                EMA20 ${card.technical.ema20} ({t.bias} {card.technical.bias_ema20_pct >= 0 ? '+' : ''}{card.technical.bias_ema20_pct}%) · EMA50 ${card.technical.ema50} · RSI14 {card.technical.rsi14} · ATR14 ${card.technical.atr14}
+              <div className="chip-row">
+                {quickSymbols.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    className={`ticker-chip${card?.symbol === s ? ' active' : ''}`}
+                    onClick={() => runAnalyze(s)}
+                  >
+                    {s}
+                  </button>
+                ))}
               </div>
-              <div style={{ fontSize: 12, color: '#9ca3af', marginBottom: 10 }}>{t.regime}: {card.regime.summary}</div>
 
-              <div style={{ fontSize: 13, fontWeight: 600 }}>{t.bullCase}</div>
-              <ul style={{ margin: '4px 0 10px', paddingLeft: 18, fontSize: 13, color: '#d1d5db' }}>
-                {card.bull_points.map((p, i) => <li key={i}>{p}</li>)}
-              </ul>
-
-              <div style={{ fontSize: 13, fontWeight: 600 }}>{t.bearCase}</div>
-              <ul style={{ margin: '4px 0 10px', paddingLeft: 18, fontSize: 13, color: '#d1d5db' }}>
-                {card.bear_points.map((p, i) => <li key={i}>{p}</li>)}
-              </ul>
-
-              {card.events.recent_sec_filings.length > 0 && (
-                <>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>{t.recentSec}</div>
-                  <ul style={{ margin: '4px 0 10px', paddingLeft: 18, fontSize: 12, color: '#cbd5e1' }}>
-                    {card.events.recent_sec_filings.slice(0, 3).map((f, i) => (
-                      <li key={i}>[{f.filing_date}] Form {f.form} — {f.description}</li>
-                    ))}
-                  </ul>
-                </>
-              )}
-
-              {card.events.recent_news.length > 0 && (
-                <>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>{t.recentNews}</div>
-                  <ul style={{ margin: '4px 0 10px', paddingLeft: 18, fontSize: 12, color: '#cbd5e1' }}>
-                    {card.events.recent_news.slice(0, 4).map((n, i) => (
-                      <li key={i}>[{n.source}] {n.headline}</li>
-                    ))}
-                  </ul>
-                </>
-              )}
-
-              <div style={{ fontSize: 11, color: '#6b7280' }}>
-                Digest: {card.run_digest} · {card.market_time_et}
-              </div>
-            </div>
-          )}
-        </>
-      )}
-
-      {tab === 'watchlist' && (
-        <div style={{ background: '#111827', border: '1px solid #1f2937', borderRadius: 14, padding: 14 }}>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
-            <input
-              value={newSym}
-              onChange={(e) => setNewSym(e.target.value)}
-              placeholder={t.watchlist.symPlaceholder}
-              style={{ width: 120, padding: '9px 10px', borderRadius: 8, background: '#1f2937', border: '1px solid #374151', color: '#fff', fontSize: 14 }}
-            />
-            <input
-              value={newNote}
-              onChange={(e) => setNewNote(e.target.value)}
-              placeholder={t.watchlist.notePlaceholder}
-              style={{ flex: 1, padding: '9px 10px', borderRadius: 8, background: '#1f2937', border: '1px solid #374151', color: '#fff', fontSize: 14 }}
-            />
-            <button onClick={addWatchItem} style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: 8, padding: '9px 14px', fontWeight: 600 }}>
-              {t.watchlist.add}
-            </button>
-          </div>
-
-          <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
-            <button onClick={triggerFullScan} style={{ background: '#059669', color: '#fff', border: 'none', borderRadius: 8, padding: '8px 14px', fontSize: 13, fontWeight: 600 }}>
-              {t.watchlist.scanBtn}
-            </button>
-            <button onClick={sendTestNotify} style={{ background: '#1f2937', color: '#e5e7eb', border: '1px solid #374151', borderRadius: 8, padding: '8px 14px', fontSize: 13 }}>
-              {t.watchlist.testAlertBtn}
-            </button>
-          </div>
-
-          {watchlist.length === 0 ? (
-            <div style={{ color: '#9ca3af', fontSize: 13 }}>{t.watchlist.empty}</div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {watchlist.map((w) => (
-                <div key={w.symbol} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#0f172a', padding: '10px 12px', borderRadius: 10 }}>
-                  <div>
-                    <strong style={{ fontSize: 15 }}>{w.symbol}</strong>
-                    {w.note && <span style={{ fontSize: 12, color: '#9ca3af', marginLeft: 8 }}>{w.note}</span>}
-                  </div>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button onClick={() => runAnalyze(w.symbol)} style={{ background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: 7, padding: '6px 10px', fontSize: 12 }}>
-                      {t.watchlist.check}
-                    </button>
-                    <button onClick={() => removeWatchItem(w.symbol)} style={{ background: '#374151', color: '#fca5a5', border: 'none', borderRadius: 7, padding: '6px 10px', fontSize: 12 }}>
-                      {t.watchlist.remove}
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {tab === 'history' && (
-        <div>
-          <div style={{ background: '#111827', border: '1px solid #1f2937', borderRadius: 14, padding: 14, marginBottom: 12 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: outcome ? 10 : 0 }}>
-              <strong>{t.history.title}</strong>
-              <button onClick={runEvaluateOutcomes} style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: 8, padding: '7px 12px', fontSize: 13, fontWeight: 600 }}>
-                {t.history.evaluateBtn}
-              </button>
-            </div>
-            {outcome && (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
-                <div style={{ background: '#0f172a', borderRadius: 8, padding: 8, textAlign: 'center' }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.history.evaluated}</div>
-                  <strong>{outcome.evaluated_count}</strong>
-                </div>
-                <div style={{ background: '#0f172a', borderRadius: 8, padding: 8, textAlign: 'center' }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.history.hitTarget}</div>
-                  <strong style={{ color: '#10b981' }}>{outcome.hit_target}</strong>
-                </div>
-                <div style={{ background: '#0f172a', borderRadius: 8, padding: 8, textAlign: 'center' }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.history.hitStop}</div>
-                  <strong style={{ color: '#ef4444' }}>{outcome.hit_stop}</strong>
-                </div>
-                <div style={{ background: '#0f172a', borderRadius: 8, padding: 8, textAlign: 'center' }}>
-                  <div style={{ fontSize: 11, color: '#9ca3af' }}>{t.history.winRate}</div>
-                  <strong>{outcome.win_rate_pct != null ? `${outcome.win_rate_pct}%` : 'N/A'}</strong>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {history.length === 0 ? (
-              <div style={{ color: '#9ca3af', fontSize: 13, textAlign: 'center', padding: 20 }}>{t.history.empty}</div>
-            ) : (
-              history.map((r) => (
-                <div
-                  key={r.id}
-                  onClick={() => {
-                    setCard(r.card);
-                    setSymbol(r.symbol);
-                    setTab('radar');
-                    fetch(`${base}/api/chart/${encodeURIComponent(r.symbol)}?range=6mo`, { headers: authHeaders() })
-                      .then((res) => (res.ok ? res.json() : null))
-                      .then((d) => d && setBars(d.bars || []))
-                      .catch(() => {});
-                  }}
-                  style={{ background: '#111827', border: '1px solid #1f2937', borderRadius: 12, padding: 12, cursor: 'pointer' }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              {card && (
+                <article className="apple-card">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, marginBottom: 10 }}>
                     <div>
-                      <strong>{r.symbol}</strong> <span style={{ fontSize: 13 }}>${r.spot_price.toFixed(2)}</span>
-                      <span style={{ fontSize: 12, color: '#9ca3af', marginLeft: 8 }}>R:R {r.risk_reward}:1</span>
+                      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: '1.5rem', letterSpacing: '-0.015em' }}>{card.symbol}</strong>
+                        <span className="tabular" style={{ fontSize: '1.25rem', fontWeight: 600 }}>
+                          ${card.quote.price.toFixed(2)}
+                        </span>
+                        <span
+                          className="tabular"
+                          style={{
+                            fontSize: '0.875rem',
+                            fontWeight: 600,
+                            color: card.quote.change_pct >= 0 ? 'var(--green-text)' : 'var(--red-text)',
+                          }}
+                        >
+                          {card.quote.change_pct >= 0 ? '+' : ''}
+                          {card.quote.change_pct.toFixed(2)}%
+                        </span>
+                      </div>
+                      <div className="sub-caption" style={{ marginTop: 4 }}>
+                        {t.confidence} {card.confidence}/100 · {t.techScore} {card.technical.technical_score}/100 · {card.llm_model || 'Deterministic'}
+                      </div>
                     </div>
-                    <span style={{ color: ACTION_COLORS[r.action], fontWeight: 700, fontSize: 12 }}>
-                      {t.actions[r.action]}
-                    </span>
+                    <span className={pillClass(card.action)}>{t.actions[card.action]}</span>
                   </div>
-                  <div style={{ fontSize: 12, color: '#d1d5db', marginTop: 4 }}>{r.one_liner}</div>
-                  <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 4 }}>
-                    {r.created_at.slice(0, 16).replace('T', ' ')} UTC
-                    {r.outcome_status && (
-                      <span style={{ marginLeft: 10, color: r.outcome_status === 'HIT_TARGET' ? '#10b981' : r.outcome_status === 'HIT_STOP' ? '#ef4444' : '#f59e0b' }}>
-                        {t.history.outcome}: {r.outcome_status} ({r.outcome_return_pct != null ? `${r.outcome_return_pct >= 0 ? '+' : ''}${r.outcome_return_pct}%` : '—'})
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      )}
 
-      {tab === 'settings' && (
-        <SettingsPanel
-          lang={lang}
-          base={base}
-          serverUrl={serverUrl}
-          token={token}
-          status={status}
-          authHeaders={authHeaders}
-          onSaveConnection={saveConnection}
-          onRefresh={refreshData}
-          onTestNotify={sendTestNotify}
-          onToast={showToast}
-          onError={(msg) => setError(msg)}
-        />
-      )}
+                  <p style={{ margin: '10px 0 12px', fontSize: '1rem', lineHeight: '1.45rem', fontWeight: 500 }}>
+                    {card.one_liner}
+                  </p>
+
+                  {card.overridden_by_guardrail && (
+                    <div className="callout-banner callout-warn">
+                      <strong>{t.riskOverride}:</strong> {card.override_reasons.join('; ')}
+                    </div>
+                  )}
+
+                  {card.events.flags.length > 0 && (
+                    <div className="callout-banner callout-danger">
+                      <strong>{t.guardrails}:</strong> {card.events.flags.join(' | ')}
+                    </div>
+                  )}
+
+                  {bars.length > 0 && (
+                    <div style={{ margin: '12px 0' }}>
+                      <KlineChart
+                        bars={bars}
+                        lang={lang}
+                        theme={resolvedTheme}
+                        entryLow={card.trade_plan.entry_low}
+                        entryHigh={card.trade_plan.entry_high}
+                        stopLoss={card.trade_plan.stop_loss}
+                        takeProfit={card.trade_plan.take_profit}
+                      />
+                    </div>
+                  )}
+
+                  <div className="metric-grid">
+                    <div className="metric-tile">
+                      <div className="metric-label">{t.entryZone}</div>
+                      <div className="metric-value tabular">
+                        ${card.trade_plan.entry_low} ~ ${card.trade_plan.entry_high}
+                      </div>
+                    </div>
+                    <div className="metric-tile">
+                      <div className="metric-label">{t.riskReward}</div>
+                      <div className="metric-value tabular">
+                        {card.trade_plan.risk_reward}:1 {card.trade_plan.rr_pass ? '✓' : '!'}
+                      </div>
+                    </div>
+                    <div className="metric-tile">
+                      <div className="metric-label">
+                        {t.stopLoss} (-{card.trade_plan.risk_pct}%)
+                      </div>
+                      <div className="metric-value tabular" style={{ color: 'var(--red-text)' }}>
+                        ${card.trade_plan.stop_loss}
+                      </div>
+                    </div>
+                    <div className="metric-tile">
+                      <div className="metric-label">
+                        {t.target} (+{card.trade_plan.reward_pct}%)
+                      </div>
+                      <div className="metric-value tabular" style={{ color: 'var(--green-text)' }}>
+                        ${card.trade_plan.take_profit}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="sub-caption tabular" style={{ marginBottom: 6 }}>
+                    EMA20 ${card.technical.ema20} ({t.bias} {card.technical.bias_ema20_pct >= 0 ? '+' : ''}
+                    {card.technical.bias_ema20_pct}%) · EMA50 ${card.technical.ema50} · RSI14 {card.technical.rsi14} · ATR14 ${card.technical.atr14}
+                  </div>
+                  <div className="sub-caption" style={{ marginBottom: 14 }}>
+                    {t.regime}: {card.regime.summary}
+                  </div>
+
+                  <div style={{ fontSize: '0.9375rem', fontWeight: 600 }}>{t.bullCase}</div>
+                  <ul className="bullet-list">
+                    {card.bull_points.map((p, i) => (
+                      <li key={i}>{p}</li>
+                    ))}
+                  </ul>
+
+                  <div style={{ fontSize: '0.9375rem', fontWeight: 600 }}>{t.bearCase}</div>
+                  <ul className="bullet-list">
+                    {card.bear_points.map((p, i) => (
+                      <li key={i}>{p}</li>
+                    ))}
+                  </ul>
+
+                  {card.events.recent_sec_filings.length > 0 && (
+                    <>
+                      <div style={{ fontSize: '0.9375rem', fontWeight: 600 }}>{t.recentSec}</div>
+                      <ul className="bullet-list" style={{ fontSize: '0.875rem' }}>
+                        {card.events.recent_sec_filings.slice(0, 3).map((f, i) => (
+                          <li key={i}>
+                            [{f.filing_date}] Form {f.form} — {f.description}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+
+                  {card.events.recent_news.length > 0 && (
+                    <>
+                      <div style={{ fontSize: '0.9375rem', fontWeight: 600 }}>{t.recentNews}</div>
+                      <ul className="bullet-list" style={{ fontSize: '0.875rem' }}>
+                        {card.events.recent_news.slice(0, 4).map((n, i) => (
+                          <li key={i}>
+                            [{n.source}] {n.headline}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+
+                  <div className="sub-caption tabular" style={{ marginTop: 12 }}>
+                    Digest {card.run_digest} · {card.market_time_et}
+                  </div>
+                </article>
+              )}
+            </>
+          )}
+
+          {tab === 'watchlist' && (
+            <>
+              <div className="apple-card">
+                <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+                  <input
+                    className="apple-input"
+                    style={{ flex: 1 }}
+                    value={newSym}
+                    onChange={(e) => setNewSym(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && addWatchItem()}
+                    placeholder={t.watchlist.symPlaceholder}
+                  />
+                  <button type="button" className="btn btn-prominent" onClick={addWatchItem}>
+                    {t.watchlist.add}
+                  </button>
+                </div>
+                <input
+                  className="apple-input"
+                  style={{ marginBottom: 12 }}
+                  value={newNote}
+                  onChange={(e) => setNewNote(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && addWatchItem()}
+                  placeholder={t.watchlist.notePlaceholder}
+                />
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button type="button" className="btn btn-tinted btn-sm" onClick={triggerFullScan}>
+                    {t.watchlist.scanBtn}
+                  </button>
+                  <button type="button" className="btn btn-tinted btn-sm" onClick={sendTestNotify}>
+                    {t.watchlist.testAlertBtn}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grouped-list">
+                {watchlist.length === 0 ? (
+                  <div className="list-row">
+                    <span className="sub-caption">{t.watchlist.empty}</span>
+                  </div>
+                ) : (
+                  watchlist.map((w) => (
+                    <div key={w.symbol} className="list-row">
+                      <div>
+                        <strong style={{ fontSize: '1rem' }}>{w.symbol}</strong>
+                        {w.note && <div className="sub-caption">{w.note}</div>}
+                      </div>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <button
+                          type="button"
+                          className="btn btn-tinted btn-sm"
+                          onClick={() => runAnalyze(w.symbol)}
+                        >
+                          {t.watchlist.check}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-plain btn-sm"
+                          style={{ color: 'var(--red-text)' }}
+                          onClick={() => removeWatchItem(w.symbol)}
+                        >
+                          {t.watchlist.remove}
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          )}
+
+          {tab === 'history' && (
+            <>
+              <div className="apple-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: outcome ? 12 : 0 }}>
+                  <strong style={{ fontSize: '1.0625rem' }}>{t.history.title}</strong>
+                  <button type="button" className="btn btn-prominent btn-sm" onClick={runEvaluateOutcomes}>
+                    {t.history.evaluateBtn}
+                  </button>
+                </div>
+                {outcome && (
+                  <div className="metric-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)', marginBottom: 0 }}>
+                    <div className="metric-tile" style={{ textAlign: 'center' }}>
+                      <div className="metric-label">{t.history.evaluated}</div>
+                      <div className="metric-value tabular">{outcome.evaluated_count}</div>
+                    </div>
+                    <div className="metric-tile" style={{ textAlign: 'center' }}>
+                      <div className="metric-label">{t.history.hitTarget}</div>
+                      <div className="metric-value tabular" style={{ color: 'var(--green-text)' }}>
+                        {outcome.hit_target}
+                      </div>
+                    </div>
+                    <div className="metric-tile" style={{ textAlign: 'center' }}>
+                      <div className="metric-label">{t.history.hitStop}</div>
+                      <div className="metric-value tabular" style={{ color: 'var(--red-text)' }}>
+                        {outcome.hit_stop}
+                      </div>
+                    </div>
+                    <div className="metric-tile" style={{ textAlign: 'center' }}>
+                      <div className="metric-label">{t.history.winRate}</div>
+                      <div className="metric-value tabular">
+                        {outcome.win_rate_pct != null ? `${outcome.win_rate_pct}%` : 'N/A'}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="grouped-list">
+                {history.length === 0 ? (
+                  <div className="list-row">
+                    <span className="sub-caption">{t.history.empty}</span>
+                  </div>
+                ) : (
+                  history.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      className="list-row list-row-btn"
+                      style={{ flexDirection: 'column', alignItems: 'stretch', gap: 4 }}
+                      onClick={() => {
+                        setCard(r.card);
+                        setSymbol(r.symbol);
+                        setTab('radar');
+                        fetch(`${base}/api/chart/${encodeURIComponent(r.symbol)}?range=6mo`, {
+                          headers: authHeaders(),
+                        })
+                          .then((res) => (res.ok ? res.json() : null))
+                          .then((d) => d && setBars(d.bars || []))
+                          .catch(() => {});
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <div className="tabular">
+                          <strong>{r.symbol}</strong>{' '}
+                          <span style={{ fontSize: '0.9375rem' }}>${r.spot_price.toFixed(2)}</span>
+                          <span className="sub-caption" style={{ marginLeft: 8 }}>
+                            R:R {r.risk_reward}:1
+                          </span>
+                        </div>
+                        <span className={pillClass(r.action)}>{t.actions[r.action]}</span>
+                      </div>
+                      <div style={{ fontSize: '0.875rem', lineHeight: '1.25rem' }}>{r.one_liner}</div>
+                      <div className="sub-caption tabular">
+                        {r.created_at.slice(0, 16).replace('T', ' ')} UTC
+                        {r.outcome_status && (
+                          <span
+                            style={{
+                              marginLeft: 10,
+                              fontWeight: 600,
+                              color:
+                                r.outcome_status === 'HIT_TARGET'
+                                  ? 'var(--green-text)'
+                                  : r.outcome_status === 'HIT_STOP'
+                                    ? 'var(--red-text)'
+                                    : 'var(--orange-text)',
+                            }}
+                          >
+                            {t.history.outcome}: {r.outcome_status} (
+                            {r.outcome_return_pct != null
+                              ? `${r.outcome_return_pct >= 0 ? '+' : ''}${r.outcome_return_pct}%`
+                              : '—'}
+                            )
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
+            </>
+          )}
+
+          {tab === 'settings' && (
+            <SettingsPanel
+              lang={lang}
+              themePref={themePref}
+              onChangeTheme={setThemePref}
+              base={base}
+              serverUrl={serverUrl}
+              token={token}
+              status={status}
+              authHeaders={authHeaders}
+              onSaveConnection={saveConnection}
+              onRefresh={refreshData}
+              onTestNotify={sendTestNotify}
+              onToast={showToast}
+              onError={(msg) => setError(msg)}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Floating Liquid Glass Tab Bar (< 900px) */}
+      <div className="tab-bar-wrap">
+        <nav className="tab-bar glass" aria-label="Tab Bar">
+          {navItems.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className={`tab-btn${tab === item.key ? ' active' : ''}`}
+              aria-current={tab === item.key ? 'page' : undefined}
+              onClick={() => setTab(item.key)}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
+      </div>
     </div>
   );
 }

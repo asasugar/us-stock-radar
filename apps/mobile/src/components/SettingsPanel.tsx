@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { COPY, type Lang } from '../i18n';
+import type { ThemePreference } from '../theme';
 import type { ConfigStatus, SettingFieldView } from '../types';
 
 interface FieldSpec {
@@ -60,6 +61,8 @@ const SECTIONS: SectionSpec[] = [
 
 interface Props {
   lang: Lang;
+  themePref: ThemePreference;
+  onChangeTheme: (next: ThemePreference) => void;
   base: string;
   serverUrl: string;
   token: string;
@@ -74,6 +77,8 @@ interface Props {
 
 export function SettingsPanel({
   lang,
+  themePref,
+  onChangeTheme,
   base,
   serverUrl,
   token,
@@ -86,6 +91,7 @@ export function SettingsPanel({
   onError,
 }: Props) {
   const t = COPY[lang].settings;
+  const tt = COPY[lang].theme;
   const [localUrl, setLocalUrl] = useState(serverUrl);
   const [localToken, setLocalToken] = useState(token);
   const [fields, setFields] = useState<Record<string, SettingFieldView>>({});
@@ -183,66 +189,105 @@ export function SettingsPanel({
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div style={{ background: '#111827', border: '1px solid #1f2937', borderRadius: 14, padding: 14 }}>
-        <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 8 }}>{t.connTitle}</div>
-        <div style={{ fontSize: 12, color: '#9ca3af', marginBottom: 6 }}>{t.connHint}</div>
-        <input
-          value={localUrl}
-          onChange={(e) => setLocalUrl(e.target.value)}
-          placeholder={t.urlPlaceholder}
-          style={{ width: '100%', padding: 10, borderRadius: 8, background: '#1f2937', border: '1px solid #374151', color: '#fff', marginBottom: 8, boxSizing: 'border-box', fontSize: 14 }}
-        />
-        <input
-          type="password"
-          value={localToken}
-          onChange={(e) => setLocalToken(e.target.value)}
-          placeholder={t.tokenPlaceholder}
-          style={{ width: '100%', padding: 10, borderRadius: 8, background: '#1f2937', border: '1px solid #374151', color: '#fff', marginBottom: 10, boxSizing: 'border-box', fontSize: 14 }}
-        />
-        <button
-          onClick={() => onSaveConnection(localUrl, localToken)}
-          style={{ background: '#1f2937', color: '#e5e7eb', border: '1px solid #374151', borderRadius: 8, padding: '8px 14px', fontSize: 13, fontWeight: 600 }}
-        >
-          {t.applyConn}
-        </button>
-        {status && (
-          <div style={{ fontSize: 12, color: '#9ca3af', marginTop: 10, lineHeight: 1.6 }}>
-            LLM {status.llm_enabled ? '✅' : '❌'} · Finnhub {status.finnhub_enabled ? '✅' : '❌'} ·
-            Telegram {status.telegram_enabled ? '✅' : '❌'} · Discord {status.discord_enabled ? '✅' : '❌'}
-          </div>
-        )}
+    <div>
+      {/* Appearance Segmented Control */}
+      <div className="section-header">{tt.section}</div>
+      <div className="apple-card" style={{ marginBottom: 22 }}>
+        <div className="segmented" role="radiogroup" aria-label={tt.section}>
+          {([
+            ['system', tt.system],
+            ['light', tt.light],
+            ['dark', tt.dark],
+          ] as Array<[ThemePreference, string]>).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              role="radio"
+              aria-checked={themePref === mode}
+              className={`segment-item${themePref === mode ? ' selected' : ''}`}
+              onClick={() => onChangeTheme(mode)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
+      {/* Device Connection */}
+      <div className="section-header">{t.connTitle}</div>
+      <div className="apple-card" style={{ marginBottom: 22 }}>
+        <div className="sub-caption" style={{ marginBottom: 10 }}>
+          {t.connHint}
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <input
+            className="apple-input"
+            value={localUrl}
+            onChange={(e) => setLocalUrl(e.target.value)}
+            placeholder={t.urlPlaceholder}
+          />
+          <input
+            className="apple-input"
+            type="password"
+            value={localToken}
+            onChange={(e) => setLocalToken(e.target.value)}
+            placeholder={t.tokenPlaceholder}
+          />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-tinted btn-sm"
+              onClick={() => onSaveConnection(localUrl, localToken)}
+            >
+              {t.applyConn}
+            </button>
+            {status && (
+              <div className="sub-caption">
+                LLM {status.llm_enabled ? '✓' : '—'} · Finnhub {status.finnhub_enabled ? '✓' : '—'} · TG {status.telegram_enabled ? '✓' : '—'} · Discord {status.discord_enabled ? '✓' : '—'}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Server Settings Grouped Sections */}
       {loading && Object.keys(fields).length === 0 ? (
-        <div style={{ color: '#9ca3af', fontSize: 13, textAlign: 'center', padding: 16 }}>{t.loading}</div>
+        <div className="sub-caption" style={{ textAlign: 'center', padding: 20 }}>
+          {t.loading}
+        </div>
       ) : (
         SECTIONS.map((section) => (
-          <div key={section.id} style={{ background: '#111827', border: '1px solid #1f2937', borderRadius: 14, padding: 14 }}>
-            <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 10 }}>{t.sections[section.id]}</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div key={section.id}>
+            <div className="section-header">{t.sections[section.id]}</div>
+            <div className="grouped-list">
               {section.fields.map((spec) => {
                 const view = fields[spec.key];
                 const meta = t.fields[spec.key];
                 return (
-                  <div key={spec.key}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                      <label style={{ fontSize: 12, color: '#e5e7eb', fontWeight: 600 }}>
+                  <div key={spec.key} className="list-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <label style={{ fontSize: '0.9375rem', fontWeight: 500 }}>
                         {meta?.label ?? spec.key}
                         {spec.docUrl && (
                           <a
                             href={spec.docUrl}
                             target="_blank"
                             rel="noreferrer"
-                            style={{ marginLeft: 6, color: '#60a5fa', fontWeight: 400, textDecoration: 'none' }}
+                            style={{ marginLeft: 8, color: 'var(--accent-text)', fontSize: '0.8125rem', textDecoration: 'none' }}
                           >
                             {t.getKey}
                           </a>
                         )}
                       </label>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         {view && (
-                          <span style={{ fontSize: 11, color: view.is_set ? '#10b981' : '#9ca3af' }}>
+                          <span
+                            style={{
+                              fontSize: '0.75rem',
+                              fontWeight: 500,
+                              color: view.is_set ? 'var(--green-text)' : 'var(--label-2)',
+                            }}
+                          >
                             {view.is_secret
                               ? view.is_set
                                 ? `${t.setLabel} ${view.masked ?? ''} (${sourceLabel(view.source)})`
@@ -252,8 +297,10 @@ export function SettingsPanel({
                         )}
                         {spec.isSecret && view?.source === 'db' && (
                           <button
+                            type="button"
+                            className="btn-plain"
+                            style={{ color: 'var(--red-text)', fontSize: '0.75rem', minHeight: 28, padding: '0 4px', border: 'none', background: 'transparent', cursor: 'pointer' }}
                             onClick={() => clearSecret(spec.key)}
-                            style={{ background: 'transparent', color: '#f87171', border: 'none', fontSize: 11, cursor: 'pointer', padding: 0 }}
                           >
                             {t.clear}
                           </button>
@@ -261,6 +308,7 @@ export function SettingsPanel({
                       </div>
                     </div>
                     <input
+                      className="apple-input"
                       type={spec.isSecret ? 'password' : 'text'}
                       value={draft[spec.key] ?? ''}
                       onChange={(e) => setDraft((prev) => ({ ...prev, [spec.key]: e.target.value }))}
@@ -269,18 +317,8 @@ export function SettingsPanel({
                           ? t.configuredPlaceholder(view.masked ?? '***')
                           : (meta?.placeholder ?? '')
                       }
-                      style={{
-                        width: '100%',
-                        padding: '9px 10px',
-                        borderRadius: 8,
-                        background: '#1f2937',
-                        border: '1px solid #374151',
-                        color: '#fff',
-                        fontSize: 13,
-                        boxSizing: 'border-box',
-                      }}
                     />
-                    {meta?.hint && <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 3 }}>{meta.hint}</div>}
+                    {meta?.hint && <div className="sub-caption">{meta.hint}</div>}
                   </div>
                 );
               })}
@@ -289,17 +327,21 @@ export function SettingsPanel({
         ))
       )}
 
-      <div style={{ display: 'flex', gap: 8, position: 'sticky', bottom: 12, background: '#0b1120', padding: '10px 0', borderTop: '1px solid #1f2937' }}>
+      {/* Solid Content-Layer Action Card (avoids stacking glass above the bottom Tab Bar) */}
+      <div className="apple-card" style={{ display: 'flex', gap: 10, marginTop: 8 }}>
         <button
+          type="button"
+          className="btn btn-prominent"
+          style={{ flex: 1 }}
           disabled={saving}
           onClick={saveServerSettings}
-          style={{ flex: 1, background: '#2563eb', color: '#fff', border: 'none', borderRadius: 10, padding: '12px 14px', fontSize: 14, fontWeight: 700, opacity: saving ? 0.6 : 1 }}
         >
           {saving ? t.savingBtn : t.saveBtn}
         </button>
         <button
+          type="button"
+          className="btn btn-tinted"
           onClick={onTestNotify}
-          style={{ background: '#059669', color: '#fff', border: 'none', borderRadius: 10, padding: '12px 14px', fontSize: 13, fontWeight: 600 }}
         >
           {t.testBtn}
         </button>

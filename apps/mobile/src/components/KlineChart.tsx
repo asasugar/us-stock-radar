@@ -1,18 +1,20 @@
 import { useEffect, useRef } from 'react';
 import { CandlestickSeries, createChart, ColorType, LineStyle } from 'lightweight-charts';
 import { COPY, type Lang } from '../i18n';
+import type { ResolvedTheme } from '../theme';
 import type { OhlcvBar } from '../types';
 
 interface Props {
   bars: OhlcvBar[];
   lang: Lang;
+  theme: ResolvedTheme;
   entryLow?: number;
   entryHigh?: number;
   stopLoss?: number;
   takeProfit?: number;
 }
 
-export function KlineChart({ bars, lang, entryLow, entryHigh, stopLoss, takeProfit }: Props) {
+export function KlineChart({ bars, lang, theme, entryLow, entryHigh, stopLoss, takeProfit }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const labels = COPY[lang].chartLines;
 
@@ -20,27 +22,47 @@ export function KlineChart({ bars, lang, entryLow, entryHigh, stopLoss, takeProf
     const el = containerRef.current;
     if (!el || bars.length === 0) return;
 
+    const isDark = theme === 'dark';
+    const bg = isDark ? '#1c1c1e' : '#ffffff';
+    const grid = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(60, 60, 67, 0.08)';
+    const border = isDark ? 'rgba(84, 84, 88, 0.45)' : 'rgba(60, 60, 67, 0.18)';
+    const textColor = isDark ? 'rgba(235, 235, 245, 0.66)' : 'rgba(60, 60, 67, 0.73)';
+    const upColor = isDark ? '#30d158' : '#34c759';
+    const downColor = isDark ? '#ff453a' : '#ff3b30';
+    const accentColor = isDark ? '#0a84ff' : '#007aff';
+
     const chart = createChart(el, {
       layout: {
-        background: { type: ColorType.Solid, color: '#0f172a' },
-        textColor: '#94a3b8',
+        background: { type: ColorType.Solid, color: bg },
+        textColor,
       },
       grid: {
-        vertLines: { color: '#1e293b' },
-        horzLines: { color: '#1e293b' },
+        vertLines: { color: grid },
+        horzLines: { color: grid },
       },
       width: el.clientWidth,
-      height: 260,
-      rightPriceScale: { borderColor: '#1e293b' },
-      timeScale: { borderColor: '#1e293b' },
+      height: 256,
+      rightPriceScale: { borderColor: border },
+      timeScale: { borderColor: border },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
+      },
+      handleScale: {
+        axisPressedMouseMove: true,
+        mouseWheel: true,
+        pinch: true,
+      },
     });
 
     const series = chart.addSeries(CandlestickSeries, {
-      upColor: '#10b981',
-      downColor: '#ef4444',
+      upColor,
+      downColor,
       borderVisible: false,
-      wickUpColor: '#10b981',
-      wickDownColor: '#ef4444',
+      wickUpColor: upColor,
+      wickDownColor: downColor,
     });
 
     series.setData(
@@ -56,7 +78,7 @@ export function KlineChart({ bars, lang, entryLow, entryHigh, stopLoss, takeProf
     if (entryLow) {
       series.createPriceLine({
         price: entryLow,
-        color: '#3b82f6',
+        color: accentColor,
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         title: labels.entryLow,
@@ -65,7 +87,7 @@ export function KlineChart({ bars, lang, entryLow, entryHigh, stopLoss, takeProf
     if (entryHigh) {
       series.createPriceLine({
         price: entryHigh,
-        color: '#60a5fa',
+        color: accentColor,
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         title: labels.entryHigh,
@@ -74,7 +96,7 @@ export function KlineChart({ bars, lang, entryLow, entryHigh, stopLoss, takeProf
     if (stopLoss) {
       series.createPriceLine({
         price: stopLoss,
-        color: '#ef4444',
+        color: downColor,
         lineWidth: 2,
         lineStyle: LineStyle.Solid,
         title: labels.stopLoss,
@@ -83,7 +105,7 @@ export function KlineChart({ bars, lang, entryLow, entryHigh, stopLoss, takeProf
     if (takeProfit) {
       series.createPriceLine({
         price: takeProfit,
-        color: '#10b981',
+        color: upColor,
         lineWidth: 2,
         lineStyle: LineStyle.Solid,
         title: labels.target,
@@ -102,7 +124,18 @@ export function KlineChart({ bars, lang, entryLow, entryHigh, stopLoss, takeProf
       window.removeEventListener('resize', onResize);
       chart.remove();
     };
-  }, [bars, labels, entryLow, entryHigh, stopLoss, takeProfit]);
+  }, [bars, labels, theme, entryLow, entryHigh, stopLoss, takeProfit]);
 
-  return <div ref={containerRef} style={{ width: '100%', borderRadius: 12, overflow: 'hidden' }} />;
+  return (
+    <div
+      ref={containerRef}
+      style={{
+        width: '100%',
+        borderRadius: 16,
+        overflow: 'hidden',
+        border: '0.5px solid var(--separator)',
+        touchAction: 'pan-y',
+      }}
+    />
+  );
 }
